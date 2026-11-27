@@ -545,6 +545,11 @@ class BoardData:
     front_door_name: str | None = None
     # Task ids whose commit is on no branch, so the work exists only in one folder.
     stranded: set[str] = field(default_factory=set)
+    # Task id -> the full sha the builder resolved for it. A command printed for a
+    # person to run uses this and never a short form: seven characters can be
+    # ambiguous, and the command then fails (d-0174). A task with no entry gets no
+    # command, because this page cannot vouch for a commit it did not resolve.
+    full_commits: dict[str, str] = field(default_factory=dict)
     # Task ids whose commit is on no branch and whose content could not be judged,
     # keyed to why: `merge`, `empty`, or `unknown` (a real read failure).
     risk_notes: dict[str, str] = field(default_factory=dict)
@@ -800,12 +805,22 @@ def waiting_for_worker(data: BoardData) -> list[str]:
             if job is not None
             else "a step with no change"
         )
-        keep = f'git -C "{_e(task.worktree)}" branch keep-{_e(task.id)} {_e(task.commit)}'
+        full = data.full_commits.get(task.id)
+        keep = (
+            f'git -C "{_e(task.worktree)}" branch keep-{_e(task.id)} {_e(full)}'
+            if full
+            else None
+        )
+        guidance = (
+            f"The front door keeps it with <code>{keep}</code>."
+            if keep
+            else "No command can keep it from here: the commit is not in this clone."
+        )
         lines.append(
             f"<b>work at risk</b> {belongs} <span class='id'>{_e(task.id)}</span> "
             f"<span class='why'>commit {_e((task.commit or '')[:7])} is on no branch, and "
-            f"no later commit supersedes it. It lives only in {_e(task.worktree)}. The "
-            f"front door keeps it with <code>{keep}</code>.</span>"
+            f"no later commit supersedes it. It lives only in {_e(task.worktree)}. "
+            f"{guidance}</span>"
         )
 
     if data.defects_note:

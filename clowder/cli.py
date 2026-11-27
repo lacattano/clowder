@@ -1982,6 +1982,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     # An answer only counts as a report when the worker is no longer working.
     settled = agent_status in (None, "idle", "done")
     stranded = False
+    stranded_commit: str | None = None
     if not args.no_save:
         changed = _record_step_facts(task, usage)
         # The reachability gate, where a worker makes its claim. A commit that is on
@@ -1996,6 +1997,11 @@ def cmd_report(args: argparse.Namespace) -> int:
                 stranded = gitcmd.commit_risk(task.worktree, task.commit) == gitcmd.LOST
                 if stranded:
                     stranded = not liveboard.job_moved_past(task, job)
+                if stranded:
+                    # The command below is run by a person. A recorded short sha can
+                    # become ambiguous when another object arrives, so the hint names
+                    # the full commit or no command at all (d-0174).
+                    stranded_commit = gitcmd.resolves(task.worktree, task.commit)
         # A step that closed itself on its report keeps its status: a read is not a
         # second event, and it must not reopen a closed step.
         if (
@@ -2053,11 +2059,15 @@ def cmd_report(args: argparse.Namespace) -> int:
     if agent_status == "working":
         print(INDENT + "(the agent is working; this may not be its final word)")
     if stranded:
+        keep = (
+            f'Put it on a branch: git -C "{task.worktree}" branch <name> {stranded_commit}'
+            if stranded_commit
+            else "It cannot be put on a branch from here: the commit is not in this clone"
+        )
         print(
             INDENT
             + f"warning: commit {task.commit} is on no branch. It lives only in "
-            + f"{task.worktree}, and reusing that space would lose it. Put it on a "
-            + f'branch: git -C "{task.worktree}" branch <name> {task.commit}'
+            + f"{task.worktree}, and reusing that space would lose it. {keep}"
         )
     if args.verbose:
         print()
@@ -2992,9 +3002,12 @@ def _checkout_command(worktree: str, branch: str) -> str:
 def _recreate_command(worktree: str, branch: str, commit: str) -> str:
     """The one line that rebuilds a deleted branch on the commit holding its save.
 
-    Only printed when that commit resolves in this clone, so the line always runs.
+    The commit is printed in FULL, and only after it has resolved in this clone. A
+    short prefix is for reading: two objects can share seven characters, and git then
+    answers `short object ID <x> is ambiguous` and `invalid reference` - a repair that
+    reads fine and cannot run (d-0174).
     """
-    return f'git -C "{worktree}" switch -c {branch} {commit[:7]}'
+    return f'git -C "{worktree}" switch -c {branch} {commit}'
 
 
 def _branch_mismatch(job: Job) -> str | None:

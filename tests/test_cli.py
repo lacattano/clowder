@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -3369,6 +3371,86 @@ class CliTest(unittest.TestCase):
         command = self.assert_the_command_runs(err, maker_folder, "task/refund")
         self.assertIn("switch -c task/refund", command)
         self.assertEqual(gitcmd.commit_of(maker_folder, "task/refund"), save)
+
+    def build_an_ambiguous_pair(self, repo: Path) -> tuple[str, str]:
+        """Two real commit objects whose names share their first seven characters.
+
+        The reviewer's d-0174 needed this to exist: a seven-character prefix git calls
+        ambiguous. A birthday search over 28 bits needs about twenty thousand
+        candidates, so the objects are hashed and written here directly - each is a real
+        commit (same tree and parent as the repo's head), and git resolves both.
+        Returns the two full shas; their seven-character prefixes are equal.
+        """
+        tree = gitcmd.commit_of(repo, "HEAD^{tree}")
+        parent = gitcmd.commit_of(repo, "HEAD")
+        common = gitcmd.try_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        objects = Path((common or "").strip()) / "objects"
+        buckets: dict[str, list[bytes]] = {}
+        collision: str | None = None
+        index = 0
+        while collision is None:
+            body = (
+                f"tree {tree}\nparent {parent}\n"
+                f"author T <t@example.com> {1700000000 + index} +0000\n"
+                f"committer T <t@example.com> {1700000000 + index} +0000\n"
+                f"\ncandidate {index}\n"
+            ).encode()
+            payload = b"commit " + str(len(body)).encode() + bytes([0]) + body
+            prefix = hashlib.sha1(payload).hexdigest()[:7]
+            bucket = buckets.setdefault(prefix, [])
+            bucket.append(payload)
+            if len(bucket) >= 2:
+                collision = prefix
+            index += 1
+        written: list[str] = []
+        for payload in buckets[collision][:2]:
+            sha = hashlib.sha1(payload).hexdigest()
+            target = objects / sha[:2] / sha[2:]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                target.write_bytes(zlib.compress(payload))
+            written.append(sha)
+        self.assertEqual(len(written), 2)
+        self.assertEqual(written[0][:7], written[1][:7], "the fixture is not ambiguous")
+        return written[0], written[1]
+
+    def test_handover_prints_the_full_sha_so_an_ambiguous_prefix_cannot_break_it(self) -> None:
+        # d-0174: two objects shared a seven-character prefix and the printed rebuild
+        # failed with "short object ID ... is ambiguous". The line now carries the full
+        # sha, and this test proves the short form really was ambiguous first.
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        first, _second = self.build_an_ambiguous_pair(maker_folder)
+
+        store = StateStore(self.state)
+        job = store.get_job(job_id)
+        job.commit = first
+        store.save()
+        gitcmd.switch_new_branch(maker_folder, "task/other", "main")
+        gitcmd.run_git(maker_folder, "branch", "-D", "task/refund")
+
+        short = first[:7]
+        ambiguous = subprocess.run(
+            f'git -C "{maker_folder}" switch -c probe-short {short}',
+            shell=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(ambiguous.returncode, 0, "the fixture no longer proves ambiguity")
+        self.assertIn("ambiguous", (ambiguous.stderr or "").lower())
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertIn(f"The state records its last save at {short}", err)
+        command = self.handover_command(err)
+        self.assertIsNotNone(command, err)
+        assert command is not None
+        printed = command.rsplit(" ", 1)[-1]
+        self.assertEqual(printed, first, "a command gets the full sha, never a short form")
+        done = subprocess.run(command, shell=True, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, f"{command} failed: {done.stderr.strip()}")
+        self.assertEqual(gitcmd.commit_of(maker_folder, "task/refund"), first)
 
     def test_handover_prints_no_command_when_the_branch_held_no_recorded_save(self) -> None:
         # A job that was never handed over records only the commit its branch started

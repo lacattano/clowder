@@ -1290,7 +1290,11 @@ Seen 2026-11-27, both costing time and neither visible until it bit.
   the fork point recorded - the commit `job open` writes, which carries none of the job's work -
   or with a recorded commit that is absent: no command at all, the state's own words, and a note
   that a handed-over copy lives in the reviewer's space. A repair that cannot run is worse than
-  none.
+  none. Every command that takes a commit prints the FULL sha, never a short form: two objects can
+  share seven characters, and git then answers `short object ID <x> is ambiguous` and
+  `invalid reference` (d-0174). The same rule covers the "keep this commit" hint in `report` and on
+  the board: the sha is resolved where git may be asked, and a task whose commit cannot be resolved
+  gets no command at all. Short forms stay for reading.
 - **A session's tools freeze when its prompt is built.** MCP servers are configured in
   `~/.pi/agent/mcp.json` and `mcp-adapter.json`, plus a project file, but a pane that started
   before a server was added never learns about it: one researcher had tavily, another had only

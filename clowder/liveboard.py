@@ -220,6 +220,7 @@ def build(
     # costs a process, so it is memoised: one look per commit inside a write, and across
     # writes while the refs have not moved.
     stranded: set[str] = set()
+    full_commits: dict[str, str] = {}
     risk_notes: dict[str, str] = {}
     memo = gitcmd.RiskMemo(store.path.with_name(gitcmd.RISK_MEMO_FILENAME))
     memo.load()
@@ -234,6 +235,12 @@ def build(
             if job_moved_past(task, task_job):
                 continue
             stranded.add(task.id)
+            # The page prints a command for this task, so the commit is resolved to its
+            # full sha here, where git is allowed to be asked. A short form can be
+            # ambiguous by the time a person runs it (d-0174).
+            full = gitcmd.resolves(task.worktree, task.commit)
+            if full:
+                full_commits[task.id] = full
         elif risk in (gitcmd.EMPTY, gitcmd.MERGE, gitcmd.UNKNOWN):
             risk_notes[task.id] = risk
     memo.save()
@@ -263,6 +270,7 @@ def build(
         note=note if note is not None else (None if live_ok else STATE_ONLY_NOTE),
         front_door_name=front_door_name,
         stranded=stranded,
+        full_commits=full_commits,
         risk_notes=risk_notes,
         rereview=rereview,
         review_unconfirmed=review_unconfirmed,
