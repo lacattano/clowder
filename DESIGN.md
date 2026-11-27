@@ -1281,6 +1281,16 @@ Seen 2026-11-27, both costing time and neither visible until it bit.
   and how many saves that branch holds - then the one line that fixes it,
   `git -C "<folder>" switch <branch>`. The old sentence is kept only for the case it is true in:
   the folder is on the job's own branch and that branch has no commits.
+
+  A deleted branch needed a third case (d-0173): the `switch` above fails with
+  `fatal: invalid reference`. So the message branches on what is true. Branch missing, and the
+  state records a save commit (or a held ref) that still resolves here: `git switch -c <branch>
+  <commit>`, printed only after the commit has been resolved with `git rev-parse --verify`, since
+  `rev-parse <sha>` echoes a well-formed sha this clone does not have. Branch missing with only
+  the fork point recorded - the commit `job open` writes, which carries none of the job's work -
+  or with a recorded commit that is absent: no command at all, the state's own words, and a note
+  that a handed-over copy lives in the reviewer's space. A repair that cannot run is worse than
+  none.
 - **A session's tools freeze when its prompt is built.** MCP servers are configured in
   `~/.pi/agent/mcp.json` and `mcp-adapter.json`, plus a project file, but a pane that started
   before a server was added never learns about it: one researcher had tavily, another had only

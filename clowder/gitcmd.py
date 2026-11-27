@@ -214,6 +214,22 @@ def commit_of(path: str | Path, ref: str, short: bool = False) -> str | None:
     return answer.strip()
 
 
+def resolves(path: str | Path, value: str | None) -> str | None:
+    """The full commit a ref or sha names here, or None when this clone has no such object.
+
+    `rev-parse <sha>` echoes a well-formed sha that is not in the object store, so a
+    plain rev-parse is not an existence test - printing a repair built on one produced
+    `fatal: invalid reference`. `--verify` plus `^{commit}` is the test: it fails when
+    the object is absent, and refuses a tree or a blob as well.
+    """
+    if not value:
+        return None
+    answer = try_git(path, "rev-parse", "--verify", "--quiet", f"{value}^{{commit}}")
+    if answer is None or not answer.strip():
+        return None
+    return answer.strip()
+
+
 def is_detached(path: str | Path) -> bool:
     answer = try_git(path, "rev-parse", "--abbrev-ref", "HEAD")
     return answer is not None and answer.strip() == "HEAD"

@@ -2985,21 +2985,40 @@ def cmd_job_sync(args: argparse.Namespace) -> int:
 
 
 def _checkout_command(worktree: str, branch: str) -> str:
-    """The one line that puts a worktree back on the branch the job expects."""
+    """The one line that puts a worktree back on a branch that exists."""
     return f'git -C "{worktree}" switch {branch}'
 
 
-def _branch_mismatch(worktree: str, branch: str, base: str) -> str | None:
-    """Say the folder is on another branch, when it is, and how to put it back.
+def _recreate_command(worktree: str, branch: str, commit: str) -> str:
+    """The one line that rebuilds a deleted branch on the commit holding its save.
+
+    Only printed when that commit resolves in this clone, so the line always runs.
+    """
+    return f'git -C "{worktree}" switch -c {branch} {commit[:7]}'
+
+
+def _branch_mismatch(job: Job) -> str | None:
+    """Say how the folder and the job's branch differ, and the one line that repairs it.
 
     A handover reads the folder and a job owns a branch: when the two differ, the
     folder shows none of the job's saves, and the old wording called that "nothing has
     been saved". Nothing is read from the folder in that state - the command refuses
     and names both sides - so a save is never denied because a space was moved.
 
-    `saves` counts what the branch holds that the base does not, which is what "this
-    job's work" means. `None` means the branch does not exist at all.
+    THREE CASES, and the message branches on what is true rather than on one template:
+
+    1. the branch exists and the folder is on another branch - `switch <branch>`;
+    2. the branch exists and the folder is detached - the same;
+    3. the branch does not exist in this clone - never a `switch` to it, because git
+       answers `fatal: invalid reference`. When the state records a commit, or a held
+       ref that still resolves, the branch is rebuilt on it with
+       `switch -c <branch> <commit>`. When nothing here holds the save, the message says
+       so in words and prints no command at all.
+
+    3 is why this is not one template: a repair that cannot run is worse than none.
     """
+    worktree = job.worktree
+    branch = job.branch
     actual = gitcmd.current_branch(worktree)
     if actual == branch:
         return None
@@ -3008,31 +3027,126 @@ def _branch_mismatch(worktree: str, branch: str, base: str) -> str | None:
     else:
         head = gitcmd.head_commit(worktree)
         where = f"is not on a branch (detached at {head[:7]})" if head else "is not on a branch"
-    saves = _saves_on(worktree, branch, base)
-    if saves is None:
-        holding = f"{branch} does not exist yet, so no work is saved on it"
-    elif saves == 0:
+    opener = f"{worktree} {where}, but {branch} is what this job hands over."
+
+    if not gitcmd.branch_exists(worktree, branch):
+        return opener + " " + _deleted_branch_words(job, where)
+
+    saves = _saves_on(worktree, branch, job.base)
+    if saves == 0:
         holding = f"{branch} holds no saves of its own"
     else:
         holding = f"{branch} holds {saves} save(s)"
     return (
-        f"{worktree} {where}, but {branch} is what this job hands over. {holding}, "
-        "and this folder is showing none of it. Put the folder back on the branch "
-        f"with: {_checkout_command(worktree, branch)}"
+        f"{opener} {holding}, and this folder is showing none of it. Put the folder "
+        f"back on the branch with: {_checkout_command(worktree, branch)}"
     )
 
 
-def _saves_on(worktree: str, branch: str, base: str) -> int | None:
-    """How many commits the branch holds beyond the base, or None if it does not exist.
+def _deleted_branch_words(job: Job, where: str) -> str:
+    """The sentence for a branch this clone no longer has - and only a line that runs.
+
+    Three facts in order: the branch is gone, what the state records about it, and
+    whether anything that record names can still be reached here. A command is printed
+    only in the last case, and only after the commit behind it has resolved.
+    """
+    worktree, branch = job.worktree, job.branch
+    opener = f"{branch} does not exist in this clone, and this folder is showing none of it."
+    source = _rebuild_source(job)
+    if source is not None:
+        sha, how = source
+        return (
+            f"{opener} {how}, and that commit is still here, so the branch can be "
+            f"rebuilt on it with: {_recreate_command(worktree, branch, sha)}"
+        )
+    fork_point = _fork_point(job)
+    if job.commit and _is_fork_point(job, fork_point):
+        recorded = (
+            f"The state records only the commit the branch started from "
+            f"({fork_point[:7] if fork_point else job.commit[:7]}), not any save of "
+            "its own"
+        )
+    elif job.commit:
+        recorded = (
+            f"The state records its last save at {job.commit[:7]}, and that commit is "
+            "not in this clone either"
+        )
+    else:
+        recorded = "The state records no commit for it"
+    copy = (
+        f" The copy that was handed over was pinned for {job.reviewer}, in that pane's "
+        "own space."
+        if job.reviewer
+        else ""
+    )
+    return (
+        f"{opener} {recorded}, so no command in this clone can rebuild it: the work is "
+        f"not here.{copy}"
+    )
+
+
+def _fork_point(job: Job) -> str | None:
+    """The commit the branch started from, resolved in this clone when possible."""
+    for value in (job.base_commit, job.base):
+        if not value:
+            continue
+        sha = gitcmd.resolves(job.worktree, value)
+        if sha:
+            return sha
+    return None
+
+
+def _is_fork_point(job: Job, fork_point: str | None) -> bool:
+    """Does the recorded commit only name where the branch started?
+
+    `job open` records the head it forked at, so a job that was never handed over,
+    pinned, parked or published holds a commit that carries none of its work. Comparing
+    full shas when the fork point resolves, and the recorded short form when it does
+    not, keeps the two apart without inventing a save.
+    """
+    if not job.commit:
+        return False
+    if not fork_point:
+        return False
+    return job.commit == fork_point or job.commit[:7] == fork_point[:7]
+
+
+def _rebuild_source(job: Job) -> tuple[str, str] | None:
+    """The commit a deleted branch can be rebuilt from, and the phrase that names it.
+
+    `job.commit` is set at `job open` to where the branch started, so on its own it is
+    not a save and rebuilding on it would produce an empty branch. It names work only
+    once a later commit has been recorded - by a handover, a pin, a park or a publish -
+    a held ref that a handover left behind is a save for the same reason. Every
+    candidate is resolved through git before anything is printed, so a `switch -c` line
+    is offered only when the commit is really here.
+    """
+    worktree = job.worktree
+    fork_point = _fork_point(job)
+    candidates: list[tuple[str | None, str]] = []
+    if job.commit and not _is_fork_point(job, fork_point):
+        candidates.append((job.commit, f"The state records its last save at {job.commit[:7]}"))
+    if job.held_ref:
+        candidates.append((job.held_ref, f"The handover kept it at {job.held_ref}"))
+    for value, how in candidates:
+        if not value:
+            continue
+        sha = gitcmd.resolves(worktree, value)
+        if sha and not (fork_point and sha == fork_point):
+            return sha, how
+    return None
+
+
+def _saves_on(worktree: str, branch: str, base: str) -> int:
+    """How many commits the branch holds beyond the base.
 
     Read from the branch ref and not from HEAD: the whole point is to say what the
-    branch holds while the folder is somewhere else.
+    branch holds while the folder is somewhere else. The caller has already checked
+    that the branch exists.
     """
-    if not gitcmd.branch_exists(worktree, branch):
-        return None
     if gitcmd.commit_of(worktree, base) is None:
         base = "HEAD" if gitcmd.head_commit(worktree) else branch
-        return None if base == branch else _count(worktree, f"{base}..{branch}")
+        return 0 if base == branch else _count(worktree, f"{base}..{branch}")
     return _count(worktree, f"{base}..{branch}")
 
 
@@ -3070,7 +3184,7 @@ def cmd_job_handover(args: argparse.Namespace) -> int:
     # that was detached or on another branch and said "nothing has been saved", while the
     # job's branch held the work. The folder and the branch are two different things, so
     # say which one is which before counting anything.
-    mismatch = _branch_mismatch(writer, job.branch, job.base)
+    mismatch = _branch_mismatch(job)
     if mismatch:
         raise GitError(mismatch)
 

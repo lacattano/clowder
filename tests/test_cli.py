@@ -3287,6 +3287,21 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("nothing has been saved", err)
 
+    def handover_command(self, err: str) -> str | None:
+        """The repair the message printed, if it printed one."""
+        match = re.search(r"with: (git -C .+?switch .+)$", err.strip(), re.MULTILINE)
+        return match.group(1).strip() if match else None
+
+    def assert_the_command_runs(self, err: str, folder: Path, branch: str) -> str:
+        """The brief's guard: a printed repair must be a command git accepts."""
+        command = self.handover_command(err)
+        self.assertIsNotNone(command, f"no repair printed: {err}")
+        assert command is not None
+        done = subprocess.run(command, shell=True, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, f"{command} failed: {done.stderr.strip()}")
+        self.assertEqual(gitcmd.current_branch(folder), branch, "the repair did not land")
+        return command
+
     def test_handover_names_the_branch_the_worktree_is_on(self) -> None:
         # Three times this week a space was on another branch and the command said
         # "nothing has been saved" while the branch held the work. The folder and the
@@ -3306,6 +3321,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("task/refund holds 1 save(s)", err)
         self.assertIn("and this folder is showing none of it.", err)
         self.assertIn(f'git -C "{maker_folder}" switch task/refund', err)
+        self.assert_the_command_runs(err, maker_folder, "task/refund")
 
     def test_handover_names_a_detached_worktree(self) -> None:
         job_id, maker_folder = self.open_a_job()
@@ -3319,9 +3335,45 @@ class CliTest(unittest.TestCase):
         self.assertNotIn("nothing has been saved", err)
         self.assertIn(f"{maker_folder} is not on a branch (detached at {head})", err)
         self.assertIn("task/refund holds 1 save(s)", err)
-        self.assertIn(f'git -C "{maker_folder}" switch task/refund', err)
+        self.assert_the_command_runs(err, maker_folder, "task/refund")
 
-    def test_handover_names_a_branch_that_does_not_exist_yet(self) -> None:
+    def test_handover_rebuilds_a_deleted_branch_on_the_save_it_records(self) -> None:
+        # The blocker the reviewer found: a `switch` to a deleted branch fails with
+        # "invalid reference". After a handover the state records the save commit, so
+        # the repair creates the branch on it - and the printed line is run here, so a
+        # command that cannot run cannot pass.
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        code, _, err = self.cli(
+            "job",
+            "handover",
+            job_id,
+            "--to",
+            "verifier",
+            "--name",
+            "myrepo-verifier",
+            env=self.state_env(),
+        )
+        self.assertEqual(code, 0, err)
+        job = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]
+        save = job["commit"]
+        gitcmd.run_git(maker_folder, "branch", "-D", "task/refund")
+        self.assertFalse(gitcmd.branch_exists(maker_folder, "task/refund"))
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertIn("task/refund does not exist in this clone", err)
+        self.assertIn(f"The state records its last save at {save[:7]}", err)
+        self.assertNotIn("switch task/refund\n", err, "never a switch to a missing branch")
+        command = self.assert_the_command_runs(err, maker_folder, "task/refund")
+        self.assertIn("switch -c task/refund", command)
+        self.assertEqual(gitcmd.commit_of(maker_folder, "task/refund"), save)
+
+    def test_handover_prints_no_command_when_the_branch_held_no_recorded_save(self) -> None:
+        # A job that was never handed over records only the commit its branch started
+        # from. Rebuilding on that would produce an empty branch, so the message says
+        # what is true and prints nothing that pretends otherwise.
         job_id, maker_folder = self.open_a_job()
         self.save_something(maker_folder)
         gitcmd.switch_new_branch(maker_folder, "task/other", "main")
@@ -3330,8 +3382,36 @@ class CliTest(unittest.TestCase):
         code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
 
         self.assertEqual(code, 2)
-        self.assertIn("task/refund does not exist yet, so no work is saved on it", err)
-        self.assertIn(f'git -C "{maker_folder}" switch task/refund', err)
+        self.assertIn("task/refund does not exist in this clone", err)
+        self.assertIn("The state records only the commit the branch started from", err)
+        self.assertIn("no command in this clone can rebuild it: the work is not here.", err)
+        self.assertIsNone(self.handover_command(err), "no repair is invented")
+
+    def test_handover_prints_no_command_when_the_recorded_commit_is_not_here(self) -> None:
+        # The record can name a commit this clone does not have. That is not a licence
+        # to print a switch built on it: the message says the commit is missing and
+        # where the handed-over copy lives.
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        gitcmd.switch_new_branch(maker_folder, "task/other", "main")
+        gitcmd.run_git(maker_folder, "branch", "-D", "task/refund")
+        store = StateStore(self.state)
+        job = store.get_job(job_id)
+        job.commit = "0" * 40
+        job.reviewer = "myrepo-verifier"
+        store.save()
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertIn(
+            "The state records its last save at 0000000, and that commit is not in this "
+            "clone either",
+            err,
+        )
+        self.assertIn("the work is not here.", err)
+        self.assertIn("pinned for myrepo-verifier", err)
+        self.assertIsNone(self.handover_command(err), "no repair is invented")
 
     def test_handover_still_says_nothing_saved_when_the_folder_is_right(self) -> None:
         # The old sentence is still the true one when the folder is on the job's own
@@ -3346,7 +3426,7 @@ class CliTest(unittest.TestCase):
             "nothing has been saved on task/refund yet, so there is nothing to hand over.",
             err,
         )
-        self.assertNotIn("switch task/refund", err, "nothing to put back")
+        self.assertIsNone(self.handover_command(err), "nothing to put back")
 
     def test_handover_refuses_a_reviewer_in_the_main_checkout(self) -> None:
         job_id, maker_folder = self.open_a_job()

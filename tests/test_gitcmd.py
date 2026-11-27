@@ -56,6 +56,18 @@ class GitTest(unittest.TestCase):
         self.assertEqual(Path(gitcmd.toplevel(self.repo.root) or ""), self.repo.root)
         self.assertFalse(gitcmd.is_repo(self.repo.root / "nope"))
 
+    def test_resolves_tells_a_ref_from_a_sha_that_is_not_here(self) -> None:
+        # `git rev-parse` echoes a well-formed sha it does not have, so a plain
+        # rev-parse is not an existence test. Printing a repair built on one produced
+        # "fatal: invalid reference" - d-0173.
+        head = gitcmd.commit_of(self.repo.root, "HEAD")
+        self.assertEqual(gitcmd.resolves(self.repo.root, "HEAD"), head)
+        self.assertEqual(gitcmd.resolves(self.repo.root, (head or "")[:7]), head)
+        self.assertIsNone(gitcmd.resolves(self.repo.root, "0" * 40))
+        self.assertIsNone(gitcmd.resolves(self.repo.root, "refs/clowder/held/nothing"))
+        self.assertIsNone(gitcmd.resolves(self.repo.root, None))
+        self.assertIsNone(gitcmd.resolves(self.repo.root, ""))
+
     def test_a_fresh_checkout_is_clean(self) -> None:
         self.assertTrue(gitcmd.is_clean(self.repo.root))
         self.assertEqual(gitcmd.status_entries(self.repo.root), [])
