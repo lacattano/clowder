@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from clowder import audit, box, cli, gitcmd, liveboard
+from clowder import audit, box, cli, gitcmd, liveboard, toolset
 from clowder import owner as owner_mod
 from clowder.board import BoardData, waiting_on_you
 from clowder.board import waiting_on_you as board_waiting_on_you
@@ -3287,6 +3287,67 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("nothing has been saved", err)
 
+    def test_handover_names_the_branch_the_worktree_is_on(self) -> None:
+        # Three times this week a space was on another branch and the command said
+        # "nothing has been saved" while the branch held the work. The folder and the
+        # branch are different things; the command now says which is which.
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        gitcmd.switch_new_branch(maker_folder, "task/other", "main")
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertNotIn("nothing has been saved", err, "a save exists on the branch")
+        self.assertIn(
+            f"{maker_folder} is on task/other, but task/refund is what this job hands over.",
+            err,
+        )
+        self.assertIn("task/refund holds 1 save(s)", err)
+        self.assertIn("and this folder is showing none of it.", err)
+        self.assertIn(f'git -C "{maker_folder}" switch task/refund', err)
+
+    def test_handover_names_a_detached_worktree(self) -> None:
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        gitcmd.detach_at(maker_folder, "main")
+        head = (gitcmd.head_commit(maker_folder, short=False) or "")[:7]
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertNotIn("nothing has been saved", err)
+        self.assertIn(f"{maker_folder} is not on a branch (detached at {head})", err)
+        self.assertIn("task/refund holds 1 save(s)", err)
+        self.assertIn(f'git -C "{maker_folder}" switch task/refund', err)
+
+    def test_handover_names_a_branch_that_does_not_exist_yet(self) -> None:
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        gitcmd.switch_new_branch(maker_folder, "task/other", "main")
+        gitcmd.run_git(maker_folder, "branch", "-D", "task/refund")
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertIn("task/refund does not exist yet, so no work is saved on it", err)
+        self.assertIn(f'git -C "{maker_folder}" switch task/refund', err)
+
+    def test_handover_still_says_nothing_saved_when_the_folder_is_right(self) -> None:
+        # The old sentence is still the true one when the folder is on the job's own
+        # branch and that branch holds nothing: the fix must not hide it.
+        job_id, maker_folder = self.open_a_job()
+        self.assertEqual(gitcmd.current_branch(maker_folder), "task/refund")
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertIn(
+            "nothing has been saved on task/refund yet, so there is nothing to hand over.",
+            err,
+        )
+        self.assertNotIn("switch task/refund", err, "nothing to put back")
+
     def test_handover_refuses_a_reviewer_in_the_main_checkout(self) -> None:
         job_id, maker_folder = self.open_a_job()
         self.save_something(maker_folder)
@@ -4673,6 +4734,101 @@ class CliTest(unittest.TestCase):
         self.assertIn("NAME", out)
         self.assertIn("maker", out)
         self.assertIn("w9:p1", out)
+
+    def pi_home(self) -> Path:
+        """A Pi home of the test's own, so the machine's MCP config cannot leak in."""
+        home = self.root / "pi-home"
+        home.mkdir(exist_ok=True)
+        (home / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"cloudflare": {"url": "https://example.invalid"}}}),
+            encoding="utf-8",
+        )
+        (home / "mcp-adapter.json").write_text(
+            json.dumps({"mcpServers": {"creem": {"url": "https://example.invalid"}}}),
+            encoding="utf-8",
+        )
+        return home
+
+    def session_with(self, *servers: str, at: str = "2026-11-20T09:00:00Z") -> Path:
+        """A session file whose newest prompt hands the pane exactly these servers."""
+        path = self.root / "pane-session.jsonl"
+        tools = [{"name": f"mcp__{name}", "description": ""} for name in servers]
+        record = {
+            "type": "message",
+            "timestamp": at,
+            "message": {"role": "system", "content": "", "toolsAdded": tools},
+        }
+        path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        return path
+
+    def test_agents_names_a_pane_behind_the_mcp_config(self) -> None:
+        # The fault this check exists for: a server configured after a pane's prompt
+        # was built is invisible to that pane, and nothing used to say so.
+        home = self.pi_home()
+        session = self.session_with("creem")
+        with mock.patch.object(toolset, "PI_HOME", home):
+            code, out, err = self.cli(
+                "agents", env=self.fake_env(CLOWDER_FAKE_SESSION=str(session))
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn("tools: 1 of 1 pane(s) are behind the MCP config", out)
+        self.assertIn(
+            "maker (w9:p1): its session offers creem (built 2026-11-20 09:00); the config "
+            "now adds cloudflare (" + toolset._label(home / "mcp.json") + "). Nothing "
+            "reloads it: a new session in that pane picks it up.",
+            out,
+        )
+        self.assertIn("creem [stale]", out, "the table marks the row too")
+
+    def test_agents_says_every_pane_matches_when_it_does(self) -> None:
+        home = self.pi_home()
+        session = self.session_with("cloudflare", "creem")
+        with mock.patch.object(toolset, "PI_HOME", home):
+            code, out, err = self.cli(
+                "agents", env=self.fake_env(CLOWDER_FAKE_SESSION=str(session))
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "tools: every pane's session matches the MCP config (cloudflare, creem).",
+            out,
+        )
+        self.assertNotIn("stale", out)
+
+    def test_agents_says_unknown_when_a_pane_has_no_session(self) -> None:
+        home = self.pi_home()
+        with mock.patch.object(toolset, "PI_HOME", home):
+            code, out, err = self.cli("agents", env=self.fake_env(CLOWDER_FAKE_SESSION=""))
+        self.assertEqual(code, 0, err)
+        self.assertIn("maker (w9:p1): its tools are unknown - no session file to read.", out)
+        self.assertIn("unknown", out, "the table says unknown, never 'none'")
+
+    def test_agents_json_carries_the_mcp_comparison(self) -> None:
+        home = self.pi_home()
+        session = self.session_with("creem")
+        with mock.patch.object(toolset, "PI_HOME", home):
+            _, out, _ = self.cli(
+                "agents", "--json", env=self.fake_env(CLOWDER_FAKE_SESSION=str(session))
+            )
+        payload = json.loads(out)
+        mcp = payload["agents"][0]["mcp"]
+        self.assertEqual(mcp["loaded"], ["creem"])
+        self.assertEqual(mcp["missing"], ["cloudflare"])
+        self.assertTrue(mcp["stale"])
+        self.assertEqual(payload["mcp_behind"], ["maker"])
+
+    def test_agents_flags_a_server_the_config_dropped(self) -> None:
+        home = self.pi_home()
+        session = self.session_with("cloudflare", "creem", "playwright")
+        with mock.patch.object(toolset, "PI_HOME", home):
+            code, out, err = self.cli(
+                "agents", env=self.fake_env(CLOWDER_FAKE_SESSION=str(session))
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "its session still offers playwright (built 2026-11-20 09:00); the config no "
+            "longer names it. It keeps working until that session starts again.",
+            out,
+        )
 
     def test_agents_json(self) -> None:
         _, out, _ = self.cli("agents", "--json", env=self.fake_env())

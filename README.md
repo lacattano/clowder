@@ -50,10 +50,13 @@ that much free after the steps already running, so two cheap runs may overlap an
 never does. `clowder box` prints what the machine has and what the gate would decide now.
 
 Every agent gets a space of its own that keeps its install, so it is reused instead of rebuilt.
-`clowder agents` shows what each space holds, so you can tell them apart. When a writer has
-saved, hand the save to a reviewer, which checks that exact commit in its own space. Nothing is
-pushed between agents; pushing is publishing, and it happens at the end. The tool never commits,
-pushes or merges for you.
+`clowder agents` shows what each space holds, so you can tell them apart, and it compares each
+pane's MCP servers - what that session actually loaded - with what the config names now, so a
+pane that started before a server was added says so instead of quietly lacking it. When a writer
+has saved, hand the save to a reviewer, which checks that exact commit in its own space; if the
+writer's folder is on another branch, the command says which branch it is on and the one line
+that puts it back. Nothing is pushed between agents; pushing is publishing, and it happens at
+the end. The tool never commits, pushes or merges for you.
 
 Add `.worktrees/` to each repo's `.gitignore`.
 
@@ -95,7 +98,7 @@ changed since a given time. It needs no server.
 
 ## Status
 
-**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1040
+**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1062
 tests, no dependencies. `/calm` is not built yet. The design, the decisions and the reasoning are
 in [DESIGN.md](DESIGN.md).
 

@@ -282,6 +282,19 @@ def is_linked_worktree(path: str | Path) -> bool:
     return os.path.normcase(git_dir.strip()) != os.path.normcase(common.strip())
 
 
+def main_checkout(path: str | Path) -> str | None:
+    """The folder of the checkout a worktree belongs to, or None when not a repo.
+
+    A linked worktree's git directory is a file pointing at the shared one, so the
+    parent of the common directory is the main checkout. A project keeps its MCP
+    config there, and a worktree does not carry a copy of it.
+    """
+    common = try_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common or not common.strip():
+        return None
+    return str(Path(common.strip()).parent)
+
+
 def describe_copy(path: str | Path) -> CopyState:
     """Everything needed to tell this folder apart from another agent's folder."""
     target = str(path)

@@ -16,14 +16,15 @@ import time
 import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from . import __version__, audit, box, gitcmd, liveboard, load
+from . import __version__, audit, box, gitcmd, liveboard, load, toolset
 from . import catchup as catchup_mod
 from . import handover as handover_doc
 from . import owner as owner_mod
-from .board import BoardAgent, BoardData, open_tasks, write_board
+from .board import BoardAgent, BoardData, open_tasks, stamp_of, write_board
 from .config import BUILT_DELIVERY_MODES, Config, load_config
 from .defects import (
     ACCEPTED,
@@ -2983,6 +2984,66 @@ def cmd_job_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _checkout_command(worktree: str, branch: str) -> str:
+    """The one line that puts a worktree back on the branch the job expects."""
+    return f'git -C "{worktree}" switch {branch}'
+
+
+def _branch_mismatch(worktree: str, branch: str, base: str) -> str | None:
+    """Say the folder is on another branch, when it is, and how to put it back.
+
+    A handover reads the folder and a job owns a branch: when the two differ, the
+    folder shows none of the job's saves, and the old wording called that "nothing has
+    been saved". Nothing is read from the folder in that state - the command refuses
+    and names both sides - so a save is never denied because a space was moved.
+
+    `saves` counts what the branch holds that the base does not, which is what "this
+    job's work" means. `None` means the branch does not exist at all.
+    """
+    actual = gitcmd.current_branch(worktree)
+    if actual == branch:
+        return None
+    if actual:
+        where = f"is on {actual}"
+    else:
+        head = gitcmd.head_commit(worktree)
+        where = f"is not on a branch (detached at {head[:7]})" if head else "is not on a branch"
+    saves = _saves_on(worktree, branch, base)
+    if saves is None:
+        holding = f"{branch} does not exist yet, so no work is saved on it"
+    elif saves == 0:
+        holding = f"{branch} holds no saves of its own"
+    else:
+        holding = f"{branch} holds {saves} save(s)"
+    return (
+        f"{worktree} {where}, but {branch} is what this job hands over. {holding}, "
+        "and this folder is showing none of it. Put the folder back on the branch "
+        f"with: {_checkout_command(worktree, branch)}"
+    )
+
+
+def _saves_on(worktree: str, branch: str, base: str) -> int | None:
+    """How many commits the branch holds beyond the base, or None if it does not exist.
+
+    Read from the branch ref and not from HEAD: the whole point is to say what the
+    branch holds while the folder is somewhere else.
+    """
+    if not gitcmd.branch_exists(worktree, branch):
+        return None
+    if gitcmd.commit_of(worktree, base) is None:
+        base = "HEAD" if gitcmd.head_commit(worktree) else branch
+        return None if base == branch else _count(worktree, f"{base}..{branch}")
+    return _count(worktree, f"{base}..{branch}")
+
+
+def _count(worktree: str, rev_range: str) -> int:
+    answer = gitcmd.try_git(worktree, "rev-list", "--count", rev_range)
+    try:
+        return int((answer or "").strip() or "0")
+    except ValueError:
+        return 0
+
+
 def cmd_job_handover(args: argparse.Namespace) -> int:
     """Give a reviewer the writer's saved code, pinned to one commit.
 
@@ -3004,6 +3065,14 @@ def cmd_job_handover(args: argparse.Namespace) -> int:
             f"{job.agent} has work that is not saved in {writer}: {shown}{more}. "
             "A reviewer checks a save, not a folder. Save it, or pass --force."
         )
+
+    # A handover reads the folder in front of it. Three times this week it read a space
+    # that was detached or on another branch and said "nothing has been saved", while the
+    # job's branch held the work. The folder and the branch are two different things, so
+    # say which one is which before counting anything.
+    mismatch = _branch_mismatch(writer, job.branch, job.base)
+    if mismatch:
+        raise GitError(mismatch)
 
     if gitcmd.count_commits(writer, f"{job.base}..HEAD") == 0:
         raise GitError(
@@ -3765,15 +3834,98 @@ def _queued_dispatch_args(
     )
 
 
+def _toolset_roots(cwd: str | None) -> list[str]:
+    """The folders whose MCP config applies to a pane, nearest first.
+
+    A pane may sit in a worktree, and the project's `.mcp.json` lives at the main
+    checkout, not in the worktree. So all of them are read: the pane's own folder, the
+    worktree's root, and the checkout the repository belongs to.
+    """
+    roots: list[str] = []
+    if cwd:
+        roots.append(cwd)
+        top = gitcmd.toplevel(cwd)
+        if top:
+            roots.append(top)
+            main = gitcmd.main_checkout(cwd)
+            if main:
+                roots.append(main)
+    ordered: list[str] = []
+    for root in roots:
+        if root and normalise(root) not in {normalise(seen) for seen in ordered}:
+            ordered.append(root)
+    return ordered
+
+
+def _stamp_in_words(value: str | None) -> str:
+    """An ISO moment as the local stamp a person reads, or the text as it came."""
+    moment = to_epoch(value) if value else None
+    if moment is None:
+        return value or "an unrecorded time"
+    return stamp_of(datetime.fromtimestamp(moment).astimezone())
+
+
+def _tools_sentence(tools: toolset.PaneTools) -> str:
+    """One pane's difference, in one sentence, with where the missing one is named."""
+    have = ", ".join(tools.loaded.servers)
+    if tools.loaded.note and not tools.loaded.servers:
+        return f"its tools are unknown - {tools.loaded.note}."
+    built = (
+        f" (built {_stamp_in_words(tools.loaded.frozen_at)})" if tools.loaded.frozen_at else ""
+    )
+    if tools.missing:
+        where = tools.sources_of(tools.missing)
+        adds = ", ".join(tools.missing) + (f" ({where})" if where else "")
+        return (
+            f"its session offers {have or 'no MCP servers'}{built}; the config now adds "
+            f"{adds}. Nothing reloads it: a new session in that pane picks it up."
+        )
+    if tools.extra:
+        return (
+            f"its session still offers {', '.join(tools.extra)}{built}; the config no "
+            "longer names it. It keeps working until that session starts again."
+        )
+    return f"it offers {have or 'no MCP servers'}{built} - matches the config."
+
+
+def _tools_cell(tools: toolset.PaneTools) -> str:
+    """The table cell: what the pane loaded, marked when it is behind the config."""
+    if tools.loaded.note and not tools.loaded.servers:
+        return "unknown"
+    cell = ", ".join(tools.loaded.servers) or "none"
+    if tools.stale:
+        cell += " [stale]"
+    return _clip(cell, 26)
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
     config, _ = _context(args)
     mux = Mux(config.mux_bin, config.mux_prompt_argv)
     agents = mux.list_agents()
+    # The config is read once per pane folder: it is what a session started now would
+    # be given. Each session file says what that pane was given when its prompt was
+    # last built. The two are compared and nothing is reloaded.
+    configured: dict[str, list[toolset.Server]] = {}
+    panes: dict[str, toolset.PaneTools] = {}
+    for agent in agents:
+        roots = _toolset_roots(agent.cwd)
+        key = "|".join(normalise(root) for root in roots)
+        if key not in configured:
+            configured[key] = toolset.configured(toolset.PI_HOME, roots)
+        panes[agent.name] = toolset.compare(toolset.loaded(agent.session_path), configured[key])
+    behind = [agent for agent in agents if panes[agent.name].stale]
+    unknown = [
+        agent
+        for agent in agents
+        if panes[agent.name].loaded.note and not panes[agent.name].loaded.servers
+    ]
+    every = sorted({server.name for servers in configured.values() for server in servers})
 
     if args.json:
         described: list[dict[str, object]] = []
         for agent in agents:
             copy = gitcmd.describe_copy(agent.cwd) if agent.cwd else None
+            tools = panes[agent.name]
             described.append(
                 {
                     "name": agent.name,
@@ -3794,15 +3946,30 @@ def cmd_agents(args: argparse.Namespace) -> int:
                         if copy and copy.is_repo
                         else None
                     ),
+                    "mcp": {
+                        "loaded": list(tools.loaded.servers),
+                        "configured": [server.name for server in tools.configured],
+                        "missing": list(tools.missing),
+                        "extra": list(tools.extra),
+                        "stale": tools.stale,
+                        "built_at": tools.loaded.frozen_at,
+                        "note": tools.loaded.note,
+                    },
                 }
             )
-        _emit_json({"agents": described})
+        _emit_json(
+            {
+                "agents": described,
+                "mcp_configured": every,
+                "mcp_behind": [agent.name for agent in behind],
+            }
+        )
         return 0
 
     if not agents:
         print("no agents")
         return 0
-    rows = [["NAME", "PANE", "STATUS", "COPY", "FOLDER"]]
+    rows = [["NAME", "PANE", "STATUS", "COPY", "TOOLS", "FOLDER"]]
     for agent in agents:
         copy = gitcmd.describe_copy(agent.cwd) if agent.cwd else None
         rows.append(
@@ -3811,10 +3978,39 @@ def cmd_agents(args: argparse.Namespace) -> int:
                 agent.pane_id or "-",
                 agent.status or "-",
                 copy.label() if copy else "-",
-                _clip(agent.cwd or "-", 44),
+                _tools_cell(panes[agent.name]),
+                _clip(agent.cwd or "-", 40),
             ]
         )
     print(_column(rows))
+    if behind or unknown:
+        if behind:
+            print(
+                f"\ntools: {len(behind)} of {len(agents)} pane(s) are behind the MCP "
+                "config, because a session's tool list is fixed when its prompt is built."
+            )
+        else:
+            print("\ntools: no pane with a readable session is behind the MCP config.")
+        if unknown:
+            print(
+                f"  {len(unknown)} pane(s) have no readable session, so their tools are "
+                "unknown."
+            )
+        named = {agent.name for agent in behind}
+        for agent in behind:
+            pane = agent.pane_id or "no pane"
+            print(f"  {agent.name} ({pane}): {_tools_sentence(panes[agent.name])}")
+        for agent in unknown:
+            if agent.name in named:
+                continue
+            pane = agent.pane_id or "no pane"
+            print(f"  {agent.name} ({pane}): {_tools_sentence(panes[agent.name])}")
+    else:
+        listed = ", ".join(every) if every else "no servers"
+        print(
+            f"\ntools: every pane's session matches the MCP config ({listed}). "
+            "The config is ~/.pi/agent/mcp.json and mcp-adapter.json, plus a project .mcp.json."
+        )
     print(
         "\nA space is a folder on disk that keeps its install. Each agent needs one "
         "of its own; `clowder ensure` makes one."
