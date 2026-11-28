@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -14,11 +15,12 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from clowder import audit, box, cli, gitcmd, liveboard
+from clowder import audit, box, cli, gitcmd, liveboard, toolset
 from clowder import owner as owner_mod
 from clowder.board import BoardData, waiting_on_you
 from clowder.board import waiting_on_you as board_waiting_on_you
@@ -3287,6 +3289,227 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("nothing has been saved", err)
 
+    def handover_command(self, err: str) -> str | None:
+        """The repair the message printed, if it printed one."""
+        match = re.search(r"with: (git -C .+?switch .+)$", err.strip(), re.MULTILINE)
+        return match.group(1).strip() if match else None
+
+    def assert_the_command_runs(self, err: str, folder: Path, branch: str) -> str:
+        """The brief's guard: a printed repair must be a command git accepts."""
+        command = self.handover_command(err)
+        self.assertIsNotNone(command, f"no repair printed: {err}")
+        assert command is not None
+        done = subprocess.run(command, shell=True, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, f"{command} failed: {done.stderr.strip()}")
+        self.assertEqual(gitcmd.current_branch(folder), branch, "the repair did not land")
+        return command
+
+    def test_handover_names_the_branch_the_worktree_is_on(self) -> None:
+        # Three times this week a space was on another branch and the command said
+        # "nothing has been saved" while the branch held the work. The folder and the
+        # branch are different things; the command now says which is which.
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        gitcmd.switch_new_branch(maker_folder, "task/other", "main")
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertNotIn("nothing has been saved", err, "a save exists on the branch")
+        self.assertIn(
+            f"{maker_folder} is on task/other, but task/refund is what this job hands over.",
+            err,
+        )
+        self.assertIn("task/refund holds 1 save(s)", err)
+        self.assertIn("and this folder is showing none of it.", err)
+        self.assertIn(f'git -C "{maker_folder}" switch task/refund', err)
+        self.assert_the_command_runs(err, maker_folder, "task/refund")
+
+    def test_handover_names_a_detached_worktree(self) -> None:
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        gitcmd.detach_at(maker_folder, "main")
+        head = (gitcmd.head_commit(maker_folder, short=False) or "")[:7]
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertNotIn("nothing has been saved", err)
+        self.assertIn(f"{maker_folder} is not on a branch (detached at {head})", err)
+        self.assertIn("task/refund holds 1 save(s)", err)
+        self.assert_the_command_runs(err, maker_folder, "task/refund")
+
+    def test_handover_rebuilds_a_deleted_branch_on_the_save_it_records(self) -> None:
+        # The blocker the reviewer found: a `switch` to a deleted branch fails with
+        # "invalid reference". After a handover the state records the save commit, so
+        # the repair creates the branch on it - and the printed line is run here, so a
+        # command that cannot run cannot pass.
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        code, _, err = self.cli(
+            "job",
+            "handover",
+            job_id,
+            "--to",
+            "verifier",
+            "--name",
+            "myrepo-verifier",
+            env=self.state_env(),
+        )
+        self.assertEqual(code, 0, err)
+        job = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]
+        save = job["commit"]
+        gitcmd.run_git(maker_folder, "branch", "-D", "task/refund")
+        self.assertFalse(gitcmd.branch_exists(maker_folder, "task/refund"))
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertIn("task/refund does not exist in this clone", err)
+        self.assertIn(f"The state records its last save at {save[:7]}", err)
+        self.assertNotIn("switch task/refund\n", err, "never a switch to a missing branch")
+        command = self.assert_the_command_runs(err, maker_folder, "task/refund")
+        self.assertIn("switch -c task/refund", command)
+        self.assertEqual(gitcmd.commit_of(maker_folder, "task/refund"), save)
+
+    def build_an_ambiguous_pair(self, repo: Path) -> tuple[str, str]:
+        """Two real commit objects whose names share their first seven characters.
+
+        The reviewer's d-0174 needed this to exist: a seven-character prefix git calls
+        ambiguous. A birthday search over 28 bits needs about twenty thousand
+        candidates, so the objects are hashed and written here directly - each is a real
+        commit (same tree and parent as the repo's head), and git resolves both.
+        Returns the two full shas; their seven-character prefixes are equal.
+        """
+        tree = gitcmd.commit_of(repo, "HEAD^{tree}")
+        parent = gitcmd.commit_of(repo, "HEAD")
+        common = gitcmd.try_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        objects = Path((common or "").strip()) / "objects"
+        buckets: dict[str, list[bytes]] = {}
+        collision: str | None = None
+        index = 0
+        while collision is None:
+            body = (
+                f"tree {tree}\nparent {parent}\n"
+                f"author T <t@example.com> {1700000000 + index} +0000\n"
+                f"committer T <t@example.com> {1700000000 + index} +0000\n"
+                f"\ncandidate {index}\n"
+            ).encode()
+            payload = b"commit " + str(len(body)).encode() + bytes([0]) + body
+            prefix = hashlib.sha1(payload).hexdigest()[:7]
+            bucket = buckets.setdefault(prefix, [])
+            bucket.append(payload)
+            if len(bucket) >= 2:
+                collision = prefix
+            index += 1
+        written: list[str] = []
+        for payload in buckets[collision][:2]:
+            sha = hashlib.sha1(payload).hexdigest()
+            target = objects / sha[:2] / sha[2:]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                target.write_bytes(zlib.compress(payload))
+            written.append(sha)
+        self.assertEqual(len(written), 2)
+        self.assertEqual(written[0][:7], written[1][:7], "the fixture is not ambiguous")
+        return written[0], written[1]
+
+    def test_handover_prints_the_full_sha_so_an_ambiguous_prefix_cannot_break_it(self) -> None:
+        # d-0174: two objects shared a seven-character prefix and the printed rebuild
+        # failed with "short object ID ... is ambiguous". The line now carries the full
+        # sha, and this test proves the short form really was ambiguous first.
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        first, _second = self.build_an_ambiguous_pair(maker_folder)
+
+        store = StateStore(self.state)
+        job = store.get_job(job_id)
+        job.commit = first
+        store.save()
+        gitcmd.switch_new_branch(maker_folder, "task/other", "main")
+        gitcmd.run_git(maker_folder, "branch", "-D", "task/refund")
+
+        short = first[:7]
+        ambiguous = subprocess.run(
+            f'git -C "{maker_folder}" switch -c probe-short {short}',
+            shell=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(ambiguous.returncode, 0, "the fixture no longer proves ambiguity")
+        self.assertIn("ambiguous", (ambiguous.stderr or "").lower())
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertIn(f"The state records its last save at {short}", err)
+        command = self.handover_command(err)
+        self.assertIsNotNone(command, err)
+        assert command is not None
+        printed = command.rsplit(" ", 1)[-1]
+        self.assertEqual(printed, first, "a command gets the full sha, never a short form")
+        done = subprocess.run(command, shell=True, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, f"{command} failed: {done.stderr.strip()}")
+        self.assertEqual(gitcmd.commit_of(maker_folder, "task/refund"), first)
+
+    def test_handover_prints_no_command_when_the_branch_held_no_recorded_save(self) -> None:
+        # A job that was never handed over records only the commit its branch started
+        # from. Rebuilding on that would produce an empty branch, so the message says
+        # what is true and prints nothing that pretends otherwise.
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        gitcmd.switch_new_branch(maker_folder, "task/other", "main")
+        gitcmd.run_git(maker_folder, "branch", "-D", "task/refund")
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertIn("task/refund does not exist in this clone", err)
+        self.assertIn("The state records only the commit the branch started from", err)
+        self.assertIn("no command in this clone can rebuild it: the work is not here.", err)
+        self.assertIsNone(self.handover_command(err), "no repair is invented")
+
+    def test_handover_prints_no_command_when_the_recorded_commit_is_not_here(self) -> None:
+        # The record can name a commit this clone does not have. That is not a licence
+        # to print a switch built on it: the message says the commit is missing and
+        # where the handed-over copy lives.
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        gitcmd.switch_new_branch(maker_folder, "task/other", "main")
+        gitcmd.run_git(maker_folder, "branch", "-D", "task/refund")
+        store = StateStore(self.state)
+        job = store.get_job(job_id)
+        job.commit = "0" * 40
+        job.reviewer = "myrepo-verifier"
+        store.save()
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertIn(
+            "The state records its last save at 0000000, and that commit is not in this "
+            "clone either",
+            err,
+        )
+        self.assertIn("the work is not here.", err)
+        self.assertIn("pinned for myrepo-verifier", err)
+        self.assertIsNone(self.handover_command(err), "no repair is invented")
+
+    def test_handover_still_says_nothing_saved_when_the_folder_is_right(self) -> None:
+        # The old sentence is still the true one when the folder is on the job's own
+        # branch and that branch holds nothing: the fix must not hide it.
+        job_id, maker_folder = self.open_a_job()
+        self.assertEqual(gitcmd.current_branch(maker_folder), "task/refund")
+
+        code, _, err = self.cli("job", "handover", job_id, env=self.state_env())
+
+        self.assertEqual(code, 2)
+        self.assertIn(
+            "nothing has been saved on task/refund yet, so there is nothing to hand over.",
+            err,
+        )
+        self.assertIsNone(self.handover_command(err), "nothing to put back")
+
     def test_handover_refuses_a_reviewer_in_the_main_checkout(self) -> None:
         job_id, maker_folder = self.open_a_job()
         self.save_something(maker_folder)
@@ -4673,6 +4896,101 @@ class CliTest(unittest.TestCase):
         self.assertIn("NAME", out)
         self.assertIn("maker", out)
         self.assertIn("w9:p1", out)
+
+    def pi_home(self) -> Path:
+        """A Pi home of the test's own, so the machine's MCP config cannot leak in."""
+        home = self.root / "pi-home"
+        home.mkdir(exist_ok=True)
+        (home / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"cloudflare": {"url": "https://example.invalid"}}}),
+            encoding="utf-8",
+        )
+        (home / "mcp-adapter.json").write_text(
+            json.dumps({"mcpServers": {"creem": {"url": "https://example.invalid"}}}),
+            encoding="utf-8",
+        )
+        return home
+
+    def session_with(self, *servers: str, at: str = "2026-11-20T09:00:00Z") -> Path:
+        """A session file whose newest prompt hands the pane exactly these servers."""
+        path = self.root / "pane-session.jsonl"
+        tools = [{"name": f"mcp__{name}", "description": ""} for name in servers]
+        record = {
+            "type": "message",
+            "timestamp": at,
+            "message": {"role": "system", "content": "", "toolsAdded": tools},
+        }
+        path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        return path
+
+    def test_agents_names_a_pane_behind_the_mcp_config(self) -> None:
+        # The fault this check exists for: a server configured after a pane's prompt
+        # was built is invisible to that pane, and nothing used to say so.
+        home = self.pi_home()
+        session = self.session_with("creem")
+        with mock.patch.object(toolset, "PI_HOME", home):
+            code, out, err = self.cli(
+                "agents", env=self.fake_env(CLOWDER_FAKE_SESSION=str(session))
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn("tools: 1 of 1 pane(s) are behind the MCP config", out)
+        self.assertIn(
+            "maker (w9:p1): its session offers creem (built 2026-11-20 09:00); the config "
+            "now adds cloudflare (" + toolset._label(home / "mcp.json") + "). Nothing "
+            "reloads it: a new session in that pane picks it up.",
+            out,
+        )
+        self.assertIn("creem [stale]", out, "the table marks the row too")
+
+    def test_agents_says_every_pane_matches_when_it_does(self) -> None:
+        home = self.pi_home()
+        session = self.session_with("cloudflare", "creem")
+        with mock.patch.object(toolset, "PI_HOME", home):
+            code, out, err = self.cli(
+                "agents", env=self.fake_env(CLOWDER_FAKE_SESSION=str(session))
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "tools: every pane's session matches the MCP config (cloudflare, creem).",
+            out,
+        )
+        self.assertNotIn("stale", out)
+
+    def test_agents_says_unknown_when_a_pane_has_no_session(self) -> None:
+        home = self.pi_home()
+        with mock.patch.object(toolset, "PI_HOME", home):
+            code, out, err = self.cli("agents", env=self.fake_env(CLOWDER_FAKE_SESSION=""))
+        self.assertEqual(code, 0, err)
+        self.assertIn("maker (w9:p1): its tools are unknown - no session file to read.", out)
+        self.assertIn("unknown", out, "the table says unknown, never 'none'")
+
+    def test_agents_json_carries_the_mcp_comparison(self) -> None:
+        home = self.pi_home()
+        session = self.session_with("creem")
+        with mock.patch.object(toolset, "PI_HOME", home):
+            _, out, _ = self.cli(
+                "agents", "--json", env=self.fake_env(CLOWDER_FAKE_SESSION=str(session))
+            )
+        payload = json.loads(out)
+        mcp = payload["agents"][0]["mcp"]
+        self.assertEqual(mcp["loaded"], ["creem"])
+        self.assertEqual(mcp["missing"], ["cloudflare"])
+        self.assertTrue(mcp["stale"])
+        self.assertEqual(payload["mcp_behind"], ["maker"])
+
+    def test_agents_flags_a_server_the_config_dropped(self) -> None:
+        home = self.pi_home()
+        session = self.session_with("cloudflare", "creem", "playwright")
+        with mock.patch.object(toolset, "PI_HOME", home):
+            code, out, err = self.cli(
+                "agents", env=self.fake_env(CLOWDER_FAKE_SESSION=str(session))
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "its session still offers playwright (built 2026-11-20 09:00); the config no "
+            "longer names it. It keeps working until that session starts again.",
+            out,
+        )
 
     def test_agents_json(self) -> None:
         _, out, _ = self.cli("agents", "--json", env=self.fake_env())

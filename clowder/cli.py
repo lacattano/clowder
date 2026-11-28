@@ -16,14 +16,15 @@ import time
 import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from . import __version__, audit, box, gitcmd, liveboard, load
+from . import __version__, audit, box, gitcmd, liveboard, load, toolset
 from . import catchup as catchup_mod
 from . import handover as handover_doc
 from . import owner as owner_mod
-from .board import BoardAgent, BoardData, open_tasks, write_board
+from .board import BoardAgent, BoardData, open_tasks, stamp_of, write_board
 from .config import BUILT_DELIVERY_MODES, Config, load_config
 from .defects import (
     ACCEPTED,
@@ -1981,6 +1982,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     # An answer only counts as a report when the worker is no longer working.
     settled = agent_status in (None, "idle", "done")
     stranded = False
+    stranded_commit: str | None = None
     if not args.no_save:
         changed = _record_step_facts(task, usage)
         # The reachability gate, where a worker makes its claim. A commit that is on
@@ -1995,6 +1997,11 @@ def cmd_report(args: argparse.Namespace) -> int:
                 stranded = gitcmd.commit_risk(task.worktree, task.commit) == gitcmd.LOST
                 if stranded:
                     stranded = not liveboard.job_moved_past(task, job)
+                if stranded:
+                    # The command below is run by a person. A recorded short sha can
+                    # become ambiguous when another object arrives, so the hint names
+                    # the full commit or no command at all (d-0174).
+                    stranded_commit = gitcmd.resolves(task.worktree, task.commit)
         # A step that closed itself on its report keeps its status: a read is not a
         # second event, and it must not reopen a closed step.
         if (
@@ -2052,11 +2059,15 @@ def cmd_report(args: argparse.Namespace) -> int:
     if agent_status == "working":
         print(INDENT + "(the agent is working; this may not be its final word)")
     if stranded:
+        keep = (
+            f'Put it on a branch: git -C "{task.worktree}" branch <name> {stranded_commit}'
+            if stranded_commit
+            else "It cannot be put on a branch from here: the commit is not in this clone"
+        )
         print(
             INDENT
             + f"warning: commit {task.commit} is on no branch. It lives only in "
-            + f"{task.worktree}, and reusing that space would lose it. Put it on a "
-            + f'branch: git -C "{task.worktree}" branch <name> {task.commit}'
+            + f"{task.worktree}, and reusing that space would lose it. {keep}"
         )
     if args.verbose:
         print()
@@ -2983,6 +2994,183 @@ def cmd_job_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _checkout_command(worktree: str, branch: str) -> str:
+    """The one line that puts a worktree back on a branch that exists."""
+    return f'git -C "{worktree}" switch {branch}'
+
+
+def _recreate_command(worktree: str, branch: str, commit: str) -> str:
+    """The one line that rebuilds a deleted branch on the commit holding its save.
+
+    The commit is printed in FULL, and only after it has resolved in this clone. A
+    short prefix is for reading: two objects can share seven characters, and git then
+    answers `short object ID <x> is ambiguous` and `invalid reference` - a repair that
+    reads fine and cannot run (d-0174).
+    """
+    return f'git -C "{worktree}" switch -c {branch} {commit}'
+
+
+def _branch_mismatch(job: Job) -> str | None:
+    """Say how the folder and the job's branch differ, and the one line that repairs it.
+
+    A handover reads the folder and a job owns a branch: when the two differ, the
+    folder shows none of the job's saves, and the old wording called that "nothing has
+    been saved". Nothing is read from the folder in that state - the command refuses
+    and names both sides - so a save is never denied because a space was moved.
+
+    THREE CASES, and the message branches on what is true rather than on one template:
+
+    1. the branch exists and the folder is on another branch - `switch <branch>`;
+    2. the branch exists and the folder is detached - the same;
+    3. the branch does not exist in this clone - never a `switch` to it, because git
+       answers `fatal: invalid reference`. When the state records a commit, or a held
+       ref that still resolves, the branch is rebuilt on it with
+       `switch -c <branch> <commit>`. When nothing here holds the save, the message says
+       so in words and prints no command at all.
+
+    3 is why this is not one template: a repair that cannot run is worse than none.
+    """
+    worktree = job.worktree
+    branch = job.branch
+    actual = gitcmd.current_branch(worktree)
+    if actual == branch:
+        return None
+    if actual:
+        where = f"is on {actual}"
+    else:
+        head = gitcmd.head_commit(worktree)
+        where = f"is not on a branch (detached at {head[:7]})" if head else "is not on a branch"
+    opener = f"{worktree} {where}, but {branch} is what this job hands over."
+
+    if not gitcmd.branch_exists(worktree, branch):
+        return opener + " " + _deleted_branch_words(job, where)
+
+    saves = _saves_on(worktree, branch, job.base)
+    if saves == 0:
+        holding = f"{branch} holds no saves of its own"
+    else:
+        holding = f"{branch} holds {saves} save(s)"
+    return (
+        f"{opener} {holding}, and this folder is showing none of it. Put the folder "
+        f"back on the branch with: {_checkout_command(worktree, branch)}"
+    )
+
+
+def _deleted_branch_words(job: Job, where: str) -> str:
+    """The sentence for a branch this clone no longer has - and only a line that runs.
+
+    Three facts in order: the branch is gone, what the state records about it, and
+    whether anything that record names can still be reached here. A command is printed
+    only in the last case, and only after the commit behind it has resolved.
+    """
+    worktree, branch = job.worktree, job.branch
+    opener = f"{branch} does not exist in this clone, and this folder is showing none of it."
+    source = _rebuild_source(job)
+    if source is not None:
+        sha, how = source
+        return (
+            f"{opener} {how}, and that commit is still here, so the branch can be "
+            f"rebuilt on it with: {_recreate_command(worktree, branch, sha)}"
+        )
+    fork_point = _fork_point(job)
+    if job.commit and _is_fork_point(job, fork_point):
+        recorded = (
+            f"The state records only the commit the branch started from "
+            f"({fork_point[:7] if fork_point else job.commit[:7]}), not any save of "
+            "its own"
+        )
+    elif job.commit:
+        recorded = (
+            f"The state records its last save at {job.commit[:7]}, and that commit is "
+            "not in this clone either"
+        )
+    else:
+        recorded = "The state records no commit for it"
+    copy = (
+        f" The copy that was handed over was pinned for {job.reviewer}, in that pane's "
+        "own space."
+        if job.reviewer
+        else ""
+    )
+    return (
+        f"{opener} {recorded}, so no command in this clone can rebuild it: the work is "
+        f"not here.{copy}"
+    )
+
+
+def _fork_point(job: Job) -> str | None:
+    """The commit the branch started from, resolved in this clone when possible."""
+    for value in (job.base_commit, job.base):
+        if not value:
+            continue
+        sha = gitcmd.resolves(job.worktree, value)
+        if sha:
+            return sha
+    return None
+
+
+def _is_fork_point(job: Job, fork_point: str | None) -> bool:
+    """Does the recorded commit only name where the branch started?
+
+    `job open` records the head it forked at, so a job that was never handed over,
+    pinned, parked or published holds a commit that carries none of its work. Comparing
+    full shas when the fork point resolves, and the recorded short form when it does
+    not, keeps the two apart without inventing a save.
+    """
+    if not job.commit:
+        return False
+    if not fork_point:
+        return False
+    return job.commit == fork_point or job.commit[:7] == fork_point[:7]
+
+
+def _rebuild_source(job: Job) -> tuple[str, str] | None:
+    """The commit a deleted branch can be rebuilt from, and the phrase that names it.
+
+    `job.commit` is set at `job open` to where the branch started, so on its own it is
+    not a save and rebuilding on it would produce an empty branch. It names work only
+    once a later commit has been recorded - by a handover, a pin, a park or a publish -
+    a held ref that a handover left behind is a save for the same reason. Every
+    candidate is resolved through git before anything is printed, so a `switch -c` line
+    is offered only when the commit is really here.
+    """
+    worktree = job.worktree
+    fork_point = _fork_point(job)
+    candidates: list[tuple[str | None, str]] = []
+    if job.commit and not _is_fork_point(job, fork_point):
+        candidates.append((job.commit, f"The state records its last save at {job.commit[:7]}"))
+    if job.held_ref:
+        candidates.append((job.held_ref, f"The handover kept it at {job.held_ref}"))
+    for value, how in candidates:
+        if not value:
+            continue
+        sha = gitcmd.resolves(worktree, value)
+        if sha and not (fork_point and sha == fork_point):
+            return sha, how
+    return None
+
+
+def _saves_on(worktree: str, branch: str, base: str) -> int:
+    """How many commits the branch holds beyond the base.
+
+    Read from the branch ref and not from HEAD: the whole point is to say what the
+    branch holds while the folder is somewhere else. The caller has already checked
+    that the branch exists.
+    """
+    if gitcmd.commit_of(worktree, base) is None:
+        base = "HEAD" if gitcmd.head_commit(worktree) else branch
+        return 0 if base == branch else _count(worktree, f"{base}..{branch}")
+    return _count(worktree, f"{base}..{branch}")
+
+
+def _count(worktree: str, rev_range: str) -> int:
+    answer = gitcmd.try_git(worktree, "rev-list", "--count", rev_range)
+    try:
+        return int((answer or "").strip() or "0")
+    except ValueError:
+        return 0
+
+
 def cmd_job_handover(args: argparse.Namespace) -> int:
     """Give a reviewer the writer's saved code, pinned to one commit.
 
@@ -3004,6 +3192,14 @@ def cmd_job_handover(args: argparse.Namespace) -> int:
             f"{job.agent} has work that is not saved in {writer}: {shown}{more}. "
             "A reviewer checks a save, not a folder. Save it, or pass --force."
         )
+
+    # A handover reads the folder in front of it. Three times this week it read a space
+    # that was detached or on another branch and said "nothing has been saved", while the
+    # job's branch held the work. The folder and the branch are two different things, so
+    # say which one is which before counting anything.
+    mismatch = _branch_mismatch(job)
+    if mismatch:
+        raise GitError(mismatch)
 
     if gitcmd.count_commits(writer, f"{job.base}..HEAD") == 0:
         raise GitError(
@@ -3765,15 +3961,98 @@ def _queued_dispatch_args(
     )
 
 
+def _toolset_roots(cwd: str | None) -> list[str]:
+    """The folders whose MCP config applies to a pane, nearest first.
+
+    A pane may sit in a worktree, and the project's `.mcp.json` lives at the main
+    checkout, not in the worktree. So all of them are read: the pane's own folder, the
+    worktree's root, and the checkout the repository belongs to.
+    """
+    roots: list[str] = []
+    if cwd:
+        roots.append(cwd)
+        top = gitcmd.toplevel(cwd)
+        if top:
+            roots.append(top)
+            main = gitcmd.main_checkout(cwd)
+            if main:
+                roots.append(main)
+    ordered: list[str] = []
+    for root in roots:
+        if root and normalise(root) not in {normalise(seen) for seen in ordered}:
+            ordered.append(root)
+    return ordered
+
+
+def _stamp_in_words(value: str | None) -> str:
+    """An ISO moment as the local stamp a person reads, or the text as it came."""
+    moment = to_epoch(value) if value else None
+    if moment is None:
+        return value or "an unrecorded time"
+    return stamp_of(datetime.fromtimestamp(moment).astimezone())
+
+
+def _tools_sentence(tools: toolset.PaneTools) -> str:
+    """One pane's difference, in one sentence, with where the missing one is named."""
+    have = ", ".join(tools.loaded.servers)
+    if tools.loaded.note and not tools.loaded.servers:
+        return f"its tools are unknown - {tools.loaded.note}."
+    built = (
+        f" (built {_stamp_in_words(tools.loaded.frozen_at)})" if tools.loaded.frozen_at else ""
+    )
+    if tools.missing:
+        where = tools.sources_of(tools.missing)
+        adds = ", ".join(tools.missing) + (f" ({where})" if where else "")
+        return (
+            f"its session offers {have or 'no MCP servers'}{built}; the config now adds "
+            f"{adds}. Nothing reloads it: a new session in that pane picks it up."
+        )
+    if tools.extra:
+        return (
+            f"its session still offers {', '.join(tools.extra)}{built}; the config no "
+            "longer names it. It keeps working until that session starts again."
+        )
+    return f"it offers {have or 'no MCP servers'}{built} - matches the config."
+
+
+def _tools_cell(tools: toolset.PaneTools) -> str:
+    """The table cell: what the pane loaded, marked when it is behind the config."""
+    if tools.loaded.note and not tools.loaded.servers:
+        return "unknown"
+    cell = ", ".join(tools.loaded.servers) or "none"
+    if tools.stale:
+        cell += " [stale]"
+    return _clip(cell, 26)
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
     config, _ = _context(args)
     mux = Mux(config.mux_bin, config.mux_prompt_argv)
     agents = mux.list_agents()
+    # The config is read once per pane folder: it is what a session started now would
+    # be given. Each session file says what that pane was given when its prompt was
+    # last built. The two are compared and nothing is reloaded.
+    configured: dict[str, list[toolset.Server]] = {}
+    panes: dict[str, toolset.PaneTools] = {}
+    for agent in agents:
+        roots = _toolset_roots(agent.cwd)
+        key = "|".join(normalise(root) for root in roots)
+        if key not in configured:
+            configured[key] = toolset.configured(toolset.PI_HOME, roots)
+        panes[agent.name] = toolset.compare(toolset.loaded(agent.session_path), configured[key])
+    behind = [agent for agent in agents if panes[agent.name].stale]
+    unknown = [
+        agent
+        for agent in agents
+        if panes[agent.name].loaded.note and not panes[agent.name].loaded.servers
+    ]
+    every = sorted({server.name for servers in configured.values() for server in servers})
 
     if args.json:
         described: list[dict[str, object]] = []
         for agent in agents:
             copy = gitcmd.describe_copy(agent.cwd) if agent.cwd else None
+            tools = panes[agent.name]
             described.append(
                 {
                     "name": agent.name,
@@ -3794,15 +4073,30 @@ def cmd_agents(args: argparse.Namespace) -> int:
                         if copy and copy.is_repo
                         else None
                     ),
+                    "mcp": {
+                        "loaded": list(tools.loaded.servers),
+                        "configured": [server.name for server in tools.configured],
+                        "missing": list(tools.missing),
+                        "extra": list(tools.extra),
+                        "stale": tools.stale,
+                        "built_at": tools.loaded.frozen_at,
+                        "note": tools.loaded.note,
+                    },
                 }
             )
-        _emit_json({"agents": described})
+        _emit_json(
+            {
+                "agents": described,
+                "mcp_configured": every,
+                "mcp_behind": [agent.name for agent in behind],
+            }
+        )
         return 0
 
     if not agents:
         print("no agents")
         return 0
-    rows = [["NAME", "PANE", "STATUS", "COPY", "FOLDER"]]
+    rows = [["NAME", "PANE", "STATUS", "COPY", "TOOLS", "FOLDER"]]
     for agent in agents:
         copy = gitcmd.describe_copy(agent.cwd) if agent.cwd else None
         rows.append(
@@ -3811,10 +4105,39 @@ def cmd_agents(args: argparse.Namespace) -> int:
                 agent.pane_id or "-",
                 agent.status or "-",
                 copy.label() if copy else "-",
-                _clip(agent.cwd or "-", 44),
+                _tools_cell(panes[agent.name]),
+                _clip(agent.cwd or "-", 40),
             ]
         )
     print(_column(rows))
+    if behind or unknown:
+        if behind:
+            print(
+                f"\ntools: {len(behind)} of {len(agents)} pane(s) are behind the MCP "
+                "config, because a session's tool list is fixed when its prompt is built."
+            )
+        else:
+            print("\ntools: no pane with a readable session is behind the MCP config.")
+        if unknown:
+            print(
+                f"  {len(unknown)} pane(s) have no readable session, so their tools are "
+                "unknown."
+            )
+        named = {agent.name for agent in behind}
+        for agent in behind:
+            pane = agent.pane_id or "no pane"
+            print(f"  {agent.name} ({pane}): {_tools_sentence(panes[agent.name])}")
+        for agent in unknown:
+            if agent.name in named:
+                continue
+            pane = agent.pane_id or "no pane"
+            print(f"  {agent.name} ({pane}): {_tools_sentence(panes[agent.name])}")
+    else:
+        listed = ", ".join(every) if every else "no servers"
+        print(
+            f"\ntools: every pane's session matches the MCP config ({listed}). "
+            "The config is ~/.pi/agent/mcp.json and mcp-adapter.json, plus a project .mcp.json."
+        )
     print(
         "\nA space is a folder on disk that keeps its install. Each agent needs one "
         "of its own; `clowder ensure` makes one."

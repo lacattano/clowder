@@ -214,6 +214,22 @@ def commit_of(path: str | Path, ref: str, short: bool = False) -> str | None:
     return answer.strip()
 
 
+def resolves(path: str | Path, value: str | None) -> str | None:
+    """The full commit a ref or sha names here, or None when this clone has no such object.
+
+    `rev-parse <sha>` echoes a well-formed sha that is not in the object store, so a
+    plain rev-parse is not an existence test - printing a repair built on one produced
+    `fatal: invalid reference`. `--verify` plus `^{commit}` is the test: it fails when
+    the object is absent, and refuses a tree or a blob as well.
+    """
+    if not value:
+        return None
+    answer = try_git(path, "rev-parse", "--verify", "--quiet", f"{value}^{{commit}}")
+    if answer is None or not answer.strip():
+        return None
+    return answer.strip()
+
+
 def is_detached(path: str | Path) -> bool:
     answer = try_git(path, "rev-parse", "--abbrev-ref", "HEAD")
     return answer is not None and answer.strip() == "HEAD"
@@ -280,6 +296,19 @@ def is_linked_worktree(path: str | Path) -> bool:
     if not git_dir or not common:
         return False
     return os.path.normcase(git_dir.strip()) != os.path.normcase(common.strip())
+
+
+def main_checkout(path: str | Path) -> str | None:
+    """The folder of the checkout a worktree belongs to, or None when not a repo.
+
+    A linked worktree's git directory is a file pointing at the shared one, so the
+    parent of the common directory is the main checkout. A project keeps its MCP
+    config there, and a worktree does not carry a copy of it.
+    """
+    common = try_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common or not common.strip():
+        return None
+    return str(Path(common.strip()).parent)
 
 
 def describe_copy(path: str | Path) -> CopyState:

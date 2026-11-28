@@ -1268,6 +1268,45 @@ the t-0939 report. A second copy is what this rule exists to end.
   the package is installed, or `/diff` registers twice in one session. Nothing is deleted -
   a file, a branch, a folder, a record - without the owner's word first.
 
+### 40. Two silent faults made loud: the wrong branch, and a toolset frozen at start
+
+Seen 2026-11-27, both costing time and neither visible until it bit.
+
+- **Handover read a folder and called it a branch.** Three times in one week
+  `clowder job handover` said "nothing has been saved on <branch> yet" while the branch held
+  the work, because the writer's space was detached or sitting on another branch. The count was
+  `git rev-list base..HEAD` in the *folder*, which is not the branch. The command now reads the
+  folder's branch first and, when it is not the job's, refuses and says all four facts: the
+  folder, the branch it is on (or that it is detached at a commit), the branch the job expects,
+  and how many saves that branch holds - then the one line that fixes it,
+  `git -C "<folder>" switch <branch>`. The old sentence is kept only for the case it is true in:
+  the folder is on the job's own branch and that branch has no commits.
+
+  A deleted branch needed a third case (d-0173): the `switch` above fails with
+  `fatal: invalid reference`. So the message branches on what is true. Branch missing, and the
+  state records a save commit (or a held ref) that still resolves here: `git switch -c <branch>
+  <commit>`, printed only after the commit has been resolved with `git rev-parse --verify`, since
+  `rev-parse <sha>` echoes a well-formed sha this clone does not have. Branch missing with only
+  the fork point recorded - the commit `job open` writes, which carries none of the job's work -
+  or with a recorded commit that is absent: no command at all, the state's own words, and a note
+  that a handed-over copy lives in the reviewer's space. A repair that cannot run is worse than
+  none. Every command that takes a commit prints the FULL sha, never a short form: two objects can
+  share seven characters, and git then answers `short object ID <x> is ambiguous` and
+  `invalid reference` (d-0174). The same rule covers the "keep this commit" hint in `report` and on
+  the board: the sha is resolved where git may be asked, and a task whose commit cannot be resolved
+  gets no command at all. Short forms stay for reading.
+- **A session's tools freeze when its prompt is built.** MCP servers are configured in
+  `~/.pi/agent/mcp.json` and `mcp-adapter.json`, plus a project file, but a pane that started
+  before a server was added never learns about it: one researcher had tavily, another had only
+  creem, and "the agent has no browser" was reported as a fact about the machine. `clowder agents`
+  now reads each pane's session file - the newest system prompt names every tool the pane was
+  handed - and compares the MCP servers in it with the config for that pane's folder (its
+  worktree and the checkout the repo belongs to). A pane whose session lacks a configured server
+  is marked `[stale]` in the table and named below it with what it has, when that prompt was
+  built, and which file names the one it lacks. Nothing is reloaded and nothing is connected: a
+  session that cannot be read is reported as `unknown`, never as `none`, and a pane whose config
+  no longer names a server it has is shown the same way in reverse.
+
 ## Prior art
 
 [Firstmate](https://github.com/kunchenguid/firstmate) is the clearest statement of the

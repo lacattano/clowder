@@ -1226,7 +1226,24 @@ class WaitingTest(unittest.TestCase):
         )
         self.assertIn("work at risk", worker)
         self.assertIn("on no branch", worker)
-        self.assertIn("branch keep-t-0001 1a2b3c4", worker)
+        self.assertIn("No command can keep it from here", worker)
+
+    def test_the_keep_command_prints_the_full_sha_the_builder_resolved(self) -> None:
+        # d-0174: a command printed for a person must carry the full commit. The page is
+        # a pure render, so it may only print what the builder resolved; with a full sha
+        # in hand it prints that and nothing shorter.
+        full = "6ba4d0d" + "0" * 33
+        worker = " ".join(
+            waiting_for_worker(
+                data(
+                    tasks=[task(worktree="C:/code/myrepo/.worktrees/maker")],
+                    stranded={"t-0001"},
+                    full_commits={"t-0001": full},
+                )
+            )
+        )
+        self.assertIn(f"branch keep-t-0001 {full}", worker)
+        self.assertNotIn("branch keep-t-0001 1a2b3c4", worker, "never the short form")
 
     def test_a_stranded_commit_names_the_change_it_belongs_to(self) -> None:
         worker = " ".join(
