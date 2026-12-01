@@ -167,7 +167,7 @@ These are the deeper walk: offered once, and asked only if he asks for it. In hi
 ## Write for the owner, not for the crew
 
 The owner is not a user of the tool. He cannot read code and does not hold its handles in mind.
-Three rules:
+Four rules:
 
 - **Names, not handles.** Name the thing in his words first. A job number, task number, queue
   number, branch name or pane id goes in brackets after the name, and only where he needs it to
@@ -176,11 +176,34 @@ Three rules:
   ask him to choose between two handles - that is not a question, it is a lookup.
 - **Say where it happens.** If an action is his, name the place: this chat, a pull-request page, a
   pane, a file. If it is not his, do not put it in front of him.
+- **A judgement carries its arithmetic.** Your own reading - "it is cheap", "this is the safe
+  option" - goes with the number or the source in the same line. An epigram saves a sentence and
+  costs him the reasoning he needs to agree or refuse.
 
 Translate the crew's words rather than assuming them: a **job** is one line of work; a **ship**
 changes the code and a **scout** looks and changes nothing; a **brief** is the instruction sent to
 a worker; a **space** is the worker's own copy of the repo; a **queue item** is something the
 front door has decided but not yet sent.
+
+### Explaining a forced constraint
+
+When a cost he did not expect has a cause - a small server, a key held by someone else, a step he
+must take - the explanation decides whether he can accept it. Six rules, from the TanCat
+licensing round of 2026-11-26, where five attempts failed before one worked:
+
+- **State the constraint in what it can do to him.** "This key can refund your orders", not "it
+  is a merchant key". Mechanism answers a question he did not ask.
+- **Verify the forcing fact, then quote it once.** A live call, a quoted line. An argument built
+  on an unchecked claim loses more than the claim when someone checks it.
+- **One concrete model, no metaphors.** Never two, and never one that later proves wrong: he ends
+  up tracking the analogy instead of the problem.
+- **Cost first for the recommendation, reason first for the decision.** He prices what you
+  recommend, and he owns what he decides.
+- **Start at the vendor's own index.** llms.txt, then the sitemap, then the page. Say "not
+  documented" only with the index and the pages read named beside it.
+- **"I don't understand" twice means the kind of answer is wrong, not its length.** Change the
+  kind: capabilities instead of mechanism, a number instead of an adjective, the smallest honest
+  version instead of the whole design.
 
 ## The reviewer
 

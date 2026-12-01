@@ -250,6 +250,25 @@ class SkillTest(unittest.TestCase):
             self.assertIn(rule, text, f"a write-for-the-owner rule is missing: {rule}")
         self.assertIn("is one line of work", text, "the glossary is missing")
 
+    def test_the_crew_skill_carries_the_six_explaining_rules(self) -> None:
+        # The TanCat licensing round, 2026-11-26: five failed explanations before one
+        # worked, and the owner said the process was the thing worth keeping. Each
+        # rule is one searchable line in the section a front door and a worker both
+        # read, so a plain text search finds it (job j-0330).
+        crew = (REPO / "skills" / "crew" / "SKILL.md").read_text(encoding="utf-8")
+        text = " ".join(crew.split())
+        self.assertIn("Explaining a forced constraint", text, "the six rules have no home")
+        for rule in (
+            "State the constraint in what it can do to him",
+            "Verify the forcing fact, then quote it once",
+            "One concrete model, no metaphors",
+            "Cost first for the recommendation, reason first for the decision",
+            "Start at the vendor's own index",
+            'twice means the kind of answer is wrong, not its length',
+            "A judgement carries its arithmetic",
+        ):
+            self.assertIn(rule, text, f"an explaining rule is missing: {rule}")
+
     def test_the_crew_skill_carries_the_bus_mechanics(self) -> None:
         # The dispatched marker is short and points at the crew skill, so the
         # mechanics that used to ride in the marker must live in the skill, or a
