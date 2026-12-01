@@ -261,13 +261,18 @@ class SkillTest(unittest.TestCase):
         for rule in (
             "State the constraint in what it can do to him",
             "Verify the forcing fact, then quote it once",
-            "One concrete model, no metaphors",
+            "One concrete model at a time",
+            "drop it in plain words and say what it got wrong "
+            "- never patch it with a second one",
             "Cost first for the recommendation, reason first for the decision",
             "Start at the vendor's own index",
-            'twice means the kind of answer is wrong, not its length',
+            "twice means the kind of answer is wrong, not its length",
             "A judgement carries its arithmetic",
         ):
             self.assertIn(rule, text, f"an explaining rule is missing: {rule}")
+        # The promise nobody can keep (an analogy never breaks) was the owner's
+        # correction on 2026-12-01, and it cannot come back.
+        self.assertNotIn("never one that later proves wrong", text)
 
     def test_the_crew_skill_carries_the_bus_mechanics(self) -> None:
         # The dispatched marker is short and points at the crew skill, so the

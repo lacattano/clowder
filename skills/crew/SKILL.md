@@ -195,8 +195,8 @@ licensing round of 2026-11-26, where five attempts failed before one worked:
   is a merchant key". Mechanism answers a question he did not ask.
 - **Verify the forcing fact, then quote it once.** A live call, a quoted line. An argument built
   on an unchecked claim loses more than the claim when someone checks it.
-- **One concrete model, no metaphors.** Never two, and never one that later proves wrong: he ends
-  up tracking the analogy instead of the problem.
+- **One concrete model at a time.** If it later proves wrong, drop it in plain words and say what
+  it got wrong - never patch it with a second one.
 - **Cost first for the recommendation, reason first for the decision.** He prices what you
   recommend, and he owns what he decides.
 - **Start at the vendor's own index.** llms.txt, then the sitemap, then the page. Say "not
