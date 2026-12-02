@@ -18,6 +18,8 @@ from clowder.marker import marker_line
 REPO = Path(__file__).resolve().parent.parent
 SKILL = REPO / "skills" / "dispatching-work" / "SKILL.md"
 REVIEWING = REPO / "skills" / "reviewing-changes" / "SKILL.md"
+RESEARCHER = REPO / "skills" / "researcher" / "SKILL.md"
+CREW = REPO / "skills" / "crew" / "SKILL.md"
 NAME_RULE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 TEXT_SUFFIXES = {".md", ".py", ".toml", ".json", ".cfg", ".txt"}
@@ -175,7 +177,7 @@ class SkillTest(unittest.TestCase):
         # The generic rules ship as a skill. A shipped skill must never point at a
         # local file: on a fresh install there is no such file, so the pointer
         # points at nothing. This replaces the test that locked that pointer in.
-        for path in (SKILL, REVIEWING):
+        for path in (SKILL, REVIEWING, RESEARCHER):
             text = " ".join(path.read_text(encoding="utf-8").split())
             self.assertIn(
                 "/skill:crew", text, f"{path.parent.name} does not name the crew skill"
@@ -249,6 +251,78 @@ class SkillTest(unittest.TestCase):
         ):
             self.assertIn(rule, text, f"a write-for-the-owner rule is missing: {rule}")
         self.assertIn("is one line of work", text, "the glossary is missing")
+
+    def test_the_crew_skill_carries_the_five_explaining_rules(self) -> None:
+        # The TanCat licensing round, 2026-11-26: five failed explanations before one
+        # worked, and the owner said the process was the thing worth keeping. Each
+        # rule is one searchable line in the section a front door and a worker both
+        # read, so a plain text search finds it (job j-0330).
+        crew = CREW.read_text(encoding="utf-8")
+        text = " ".join(crew.split())
+        self.assertIn("Explaining a forced constraint", text, "the five rules have no home")
+        self.assertNotIn("Six rules", text, "the section holds five rules now")
+        for rule in (
+            "State the constraint in what it can do to him",
+            "Verify the forcing fact, then quote it once",
+            "One concrete model at a time",
+            "drop it in plain words and say what it got wrong "
+            "- never patch it with a second one",
+            "Cost first for the recommendation, reason first for the decision",
+            "twice means the kind of answer is wrong, not its length",
+            "A judgement carries its arithmetic",
+        ):
+            self.assertIn(rule, text, f"an explaining rule is missing: {rule}")
+        # The promise nobody can keep (an analogy never breaks) was the owner's
+        # correction on 2026-12-01, and it cannot come back.
+        self.assertNotIn("never one that later proves wrong", text)
+
+    def test_the_source_rule_is_core_and_the_procedure_is_the_researcher_s(self) -> None:
+        # The owner's split, 2026-12-01: the principle binds every role and sits with
+        # the other report rules; the procedure is the researcher's, and it is held in
+        # exactly one file (job j-0330).
+        crew = " ".join(CREW.read_text(encoding="utf-8").split())
+        self.assertIn(
+            "**A claim about someone else's product carries its source.** If you say it is not "
+            "documented, name the index and the pages you read.",
+            crew,
+        )
+        for procedure in ("llms.txt", "sitemap", "OpenAPI", "second-hand"):
+            self.assertNotIn(
+                procedure, crew, f"the procedure leaked into the crew skill: {procedure}"
+            )
+
+        self.assertTrue(RESEARCHER.is_file(), "there is no researcher skill")
+        researcher = RESEARCHER.read_text(encoding="utf-8")
+        fields = frontmatter(researcher)
+        self.assertEqual(fields.get("name"), RESEARCHER.parent.name, "the name is its folder")
+        self.assertRegex(fields.get("name", ""), NAME_RULE)
+        self.assertIn("Use when", fields.get("description", ""), "say when to reach for it")
+        self.assertIn("/skill:crew", researcher, "the researcher points at the core rules")
+
+        text = " ".join(researcher.split())
+        for step in (
+            "The vendor's own machine-readable index",
+            "OpenAPI spec",
+            "Then the sitemap's pages that could carry the answer",
+            "The URL and the date you read it",
+            "What the page failed to load",
+            "second-hand source",
+        ):
+            self.assertIn(step, text, f"a reading step is missing: {step}")
+
+        # Discovered the same way as every other skill: a folder under ./skills,
+        # which the package manifest hands to Pi.
+        manifest = json.loads((REPO / "package.json").read_text(encoding="utf-8"))
+        self.assertIn("./skills", manifest["pi"]["skills"])
+        self.assertEqual(RESEARCHER.parent.parent, REPO / "skills")
+
+        # Exactly one place: no other shipped skill carries the procedure.
+        carriers = [
+            path.parent.name
+            for path in sorted((REPO / "skills").glob("*/SKILL.md"))
+            if "llms.txt" in path.read_text(encoding="utf-8")
+        ]
+        self.assertEqual(carriers, ["researcher"], "the procedure lives in one skill")
 
     def test_the_crew_skill_carries_the_bus_mechanics(self) -> None:
         # The dispatched marker is short and points at the crew skill, so the
