@@ -78,6 +78,8 @@ A vague ask wastes the peer's turn.
   address from earlier in the session: reloading the panes renumbers them, and a remembered
   address fails silently - the job reaches the wrong agent and looks delivered.
 - Never claim a test passed unless the report says it ran and passed.
+- **A claim about someone else's product carries its source.** If you say it is not documented,
+  name the index and the pages you read.
 - Large output goes to a file. Reply with the path.
 - **End every report with one line for the owner.** `For the owner: <two sentences, in his
   words, what this changes for him or for the person using it>.` The front door relays that line
@@ -188,8 +190,8 @@ front door has decided but not yet sent.
 ### Explaining a forced constraint
 
 When a cost he did not expect has a cause - a small server, a key held by someone else, a step he
-must take - the explanation decides whether he can accept it. Six rules, from the TanCat
-licensing round of 2026-11-26, where five attempts failed before one worked:
+must take - the explanation decides whether he can accept it. Five rules, from the TanCat
+licensing round of 2026-11-26, where one explanation worked on the fifth try:
 
 - **State the constraint in what it can do to him.** "This key can refund your orders", not "it
   is a merchant key". Mechanism answers a question he did not ask.
@@ -199,8 +201,6 @@ licensing round of 2026-11-26, where five attempts failed before one worked:
   it got wrong - never patch it with a second one.
 - **Cost first for the recommendation, reason first for the decision.** He prices what you
   recommend, and he owns what he decides.
-- **Start at the vendor's own index.** llms.txt, then the sitemap, then the page. Say "not
-  documented" only with the index and the pages read named beside it.
 - **"I don't understand" twice means the kind of answer is wrong, not its length.** Change the
   kind: capabilities instead of mechanism, a number instead of an adjective, the smallest honest
   version instead of the whole design.
