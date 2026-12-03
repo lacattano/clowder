@@ -1544,9 +1544,11 @@ def _headroom_refusal(config: Config, cost: str, store: StateStore, agent: str) 
 
     Two checks, and both say the numbers they compared:
 
-    - the class footprint against the machine's headroom, minus the steps already
-      running. That is what lets two suites start together and stops a suite next to
-      a model leg: the same comparison, different footprints.
+    - the class footprint against the machine's headroom. The two CPU pools are
+      measurements taken with the running steps already resident, so their declared
+      cost is not subtracted as well - that counted the same memory twice and refused
+      work the box could carry. What refuses a suite beside a model leg is the state
+      rule below, not this arithmetic.
     - the one class that takes the box alone. It is a state gate on purpose: the GPU
       counter is too slow for a gate, so two model legs cannot be measured against
       each other, and the record keeps one at a time.

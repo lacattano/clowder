@@ -908,11 +908,20 @@ dedicated usage, and the page file's own use.
   `model` 4 GiB host side and 26 GiB of the GPU (the 27B resident is 25.35 GiB), about an hour.
   The model's host share is small because its weights sit on the card: charging 25 GiB to the CPU
   pool as well would refuse every model leg on a box that runs one perfectly well.
-- **The gate is a subtraction, and commit headroom decides it.** Each pool is measured, the
-  running steps' footprints are subtracted, and what is left is compared with a floor. The pool
-  that decides is commit headroom: on 2026-11-16 this box read 62.8 GiB of headroom and 7.2 GiB
-  free, and free physical is mostly warm file cache, so it described what was warm rather than
-  what the box could promise. Commit headroom, 6 GiB by default, is the test a step must clear.
+- **The gate is a subtraction, and commit headroom decides it.** Each pool is measured, and what
+  the new step would leave is compared with a floor. The running steps' declared footprints are
+  NOT subtracted as well: both pools are readings taken with those steps already resident, so
+  their use is inside the figure, and the gate counted the same memory twice until 2026-12-01 -
+  two steps declared at 6 GiB with 1.7 GiB of working set between them refused a 3 GiB suite on a
+  box reading 6.8 GiB free. A declared class cost is a planning bound (a suite declares 3 GiB and
+  uses a fraction), so subtracting it, or the part of it not yet spent, keeps refusing work the
+  box can carry. The declaration stays in the refusal line as context, named as not subtracted.
+  The pool that decides is commit headroom: on 2026-11-16 this box read 62.8 GiB of headroom and
+  7.2 GiB free, and free physical is mostly warm file cache, so it described what was warm rather
+  than what the box could promise. Commit headroom, 6 GiB by default, is the test a step must
+  clear. The GPU pool is the exception: it is compared against the card's set-aside size, not
+  against a reading of what is in use, so the running legs' declared shares are still subtracted
+  there.
 - **The free floor is a share of what Windows can see, not a fixed number.** A fixed 4 GiB is
   12.6 percent of this box's 31.8 GiB and 25 percent of a 16 GiB machine, so it refused a suite
   on the box with the room while allowing the same suite on the small one. The share is
@@ -945,12 +954,13 @@ dedicated usage, and the page file's own use.
 - **The readout does not count the step asking.** `clowder box` is normally run from inside a
   worker's own step, so that step is in the record as running. The crew line lists it, because
   it is; the gate lines leave it out, because they ask whether one more step of a class would
-  send, and counting the asker would subtract its cost twice. The step is found by the pane the
-  command runs in (`HERDR_PANE_ID`), which is also carried in `box --json` as `asking`.
-- **What that allows.** Two suites start together when the room covers both. A suite and a model
-  leg are refused with the free figure, the held figure and the floor named. A step with no
-  stated cost is never refused, and a box that cannot be read fails open with a warning - a
-  broken probe must not block work.
+  send, and the asker is not one more step. The step is found by the pane the command runs in
+  (`HERDR_PANE_ID`), which is also carried in `box --json` as `asking`.
+- **What that allows.** Two suites start together when the measurement covers both. A suite
+  beside a model leg is refused by the state rule below, not by the arithmetic - the CPU pools
+  see the room, and the record is what keeps one model leg at a time. A step with no stated cost
+  is never refused, and a box that cannot be read fails open with a warning - a broken probe must
+  not block work.
 - **The state gate that survives is the model's.** The GPU counter costs seconds, so it cannot go
   in a gate; the crew cannot measure two model legs against each other, and `model` is the class
   that takes the box alone. This is the old one-heavy-step gate, kept where it is still true.

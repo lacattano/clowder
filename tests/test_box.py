@@ -116,18 +116,18 @@ class GateTest(unittest.TestCase):
         self.assertTrue(decision.checked_memory)
 
     def test_a_low_free_figure_does_not_refuse_while_commit_headroom_covers_it(self) -> None:
-        # 8 GiB free with a suite already running leaves 1 GiB for a model leg, under
-        # the free floor. Commit headroom is not thin, so the free test confirms and
-        # does not refuse: the box is warm, not full.
+        # 6.5 GiB free with a suite running leaves 2.5 GiB for a model leg's 4.0, under
+        # the 3.2 GiB free floor. Commit headroom is not thin, so the free test confirms
+        # and does not refuse: the box is warm, not full.
         decision = box.decide(
             box.COST_MODEL,
             [box.StepCost("t-0001", box.COST_SUITE)],
-            reading(available_gib=8.0),
+            reading(available_gib=6.5),
         )
         self.assertTrue(decision.allowed, decision.reason)
         self.assertEqual(decision.refused_by, ())
         text = "\n".join(decision.lines)
-        self.assertIn("8.0 GiB free", text)
+        self.assertIn("6.5 GiB free", text)
         self.assertIn("4.0 GiB this model step needs", text)
         self.assertIn("3.2 GiB must stay free", text)
         self.assertIn("commit headroom left covers it", decision.reason)
@@ -136,7 +136,7 @@ class GateTest(unittest.TestCase):
         decision = box.decide(
             box.COST_MODEL,
             [box.StepCost("t-0001", box.COST_SUITE)],
-            reading(available_gib=8.0, commit_gib=9.0),
+            reading(available_gib=6.0, commit_gib=9.0),
         )
         self.assertFalse(decision.allowed)
         self.assertEqual(decision.refused_by, (box.TEST_COMMIT, box.TEST_MEMORY))
@@ -171,6 +171,7 @@ class GateTest(unittest.TestCase):
     def test_the_commit_floor_is_checked_on_its_own(self) -> None:
         decision = box.decide(box.COST_SUITE, [], reading(available_gib=20.0, commit_gib=7.0))
         self.assertFalse(decision.allowed)
+        self.assertEqual(decision.refused_by, (box.TEST_COMMIT,))
         self.assertIn("commit:", "\n".join(decision.lines))
         self.assertIn("6.0 GiB of commit headroom must stay free", "\n".join(decision.lines))
 
@@ -211,13 +212,93 @@ class GateTest(unittest.TestCase):
         self.assertEqual(decision.refused_by, ())
         self.assertTrue(all(not check.ran for check in decision.checks))
 
-    def test_the_refusal_names_the_running_step_that_holds_the_room(self) -> None:
+    def test_the_refusal_names_the_running_step_as_context(self) -> None:
+        # The running suite is named, and the line says its reserve is not subtracted:
+        # the opposite of the old line, which took its 3.0 GiB off a figure that had
+        # already paid for what the suite is really using.
         decision = box.decide(
             box.COST_MODEL,
             [box.StepCost("t-0042", box.COST_SUITE)],
-            reading(available_gib=8.0),
+            reading(available_gib=6.0),
         )
-        self.assertIn("t-0042 (suite)", "\n".join(decision.lines))
+        text = "\n".join(decision.lines)
+        self.assertIn("t-0042 (suite)", text)
+        self.assertIn("already inside that reading", text)
+        self.assertIn("3.0 GiB of declared reserve is not subtracted", text)
+        self.assertNotIn("held by", text)
+
+
+class DoubleCountTest(unittest.TestCase):
+    """A running step is inside the reading, so its reserve is not taken off again.
+
+    The owner's afternoon, 2026-11-28: two suite steps running, 6.8-7.9 GiB free, and
+    a third suite refused because the gate subtracted their 6.0 GiB of declared cost
+    from a free figure that had already paid for the 1.7 GiB they were using.
+    """
+
+    def test_a_third_suite_sends_beside_two_running_suites(self) -> None:
+        suite = box.COST_CLASSES[box.COST_SUITE].memory_gib
+        free = 6.8
+        running = [
+            box.StepCost("t-0001", box.COST_SUITE),
+            box.StepCost("t-0002", box.COST_SUITE),
+        ]
+        # What the old arithmetic did: measured free, less both declarations, less the
+        # new step - below the hard floor, so the old gate refused on free alone.
+        old_left = free - 2 * suite - suite
+        self.assertLess(old_left, box.HARD_MIN_FREE_GIB)
+
+        decided = box.decide(box.COST_SUITE, running, reading(available_gib=free))
+        self.assertTrue(decided.allowed, decided.reason)
+        memory_check = next(c for c in decided.checks if c.name == box.TEST_MEMORY)
+        # 6.8 - 3.0 = 3.8 GiB free left, and not 6.8 - 6.0 - 3.0.
+        self.assertAlmostEqual(memory_check.left_gib, 3.8, places=1)
+
+    def test_a_running_model_leg_still_stops_another_leg_on_the_card(self) -> None:
+        # The GPU test compares the card's set-aside size with the declared legs, which
+        # is a budget and not a reading, so its arithmetic has not changed.
+        resident = [box.StepCost("t-0042", box.COST_MODEL)]
+        decided = box.decide(box.COST_MODEL, resident, reading(available_gib=24.0))
+        self.assertFalse(decided.allowed)
+        self.assertEqual(decided.refused_by, (box.TEST_GPU,))
+        # Beside a model leg, the CPU pools see room; what refuses a suite there is the
+        # class rule in the dispatcher, which keeps one model leg at a time by the
+        # record (tests/test_cli.py, test_a_model_leg_takes_the_box_alone).
+        beside = box.decide(box.COST_SUITE, resident, reading(available_gib=24.0))
+        self.assertTrue(beside.allowed, beside.reason)
+
+    def test_a_box_genuinely_tight_still_refuses_with_nothing_running(self) -> None:
+        # 2.0 GiB free and nothing running: a 3.0 GiB suite would leave -1.0 GiB, under
+        # the 1.0 GiB hard floor. The reading speaks, and it refuses on its own.
+        decided = box.decide(box.COST_SUITE, [], reading(available_gib=2.0))
+        self.assertFalse(decided.allowed)
+        self.assertIn(box.TEST_HARD_FREE, decided.refused_by)
+        self.assertIn("free floor:", "\n".join(decided.lines))
+
+    def test_a_refusal_names_its_pool_and_counts_no_reserve_twice(self) -> None:
+        # Thin commit headroom with a suite running: 8.0 - 3.0 = 5.0 GiB left, not
+        # 8.0 - 3.0 - 3.0. The running suite is named as context and its reserve is
+        # explicitly not subtracted.
+        running = [box.StepCost("t-0007", box.COST_SUITE)]
+        tight = reading(available_gib=20.0, commit_gib=8.0)
+        decided = box.decide(box.COST_SUITE, running, tight)
+        self.assertFalse(decided.allowed)
+        self.assertEqual(decided.refused_by, (box.TEST_COMMIT,))
+        commit_check = next(c for c in decided.checks if c.name == box.TEST_COMMIT)
+        self.assertAlmostEqual(commit_check.left_gib, 5.0, places=1)
+
+        text = "\n".join(decided.lines)
+        self.assertIn("commit:", text)
+        self.assertIn("t-0007 (suite)", text)
+        self.assertIn("not subtracted", text)
+        self.assertNotIn("held by", text)
+
+        # The readout says the same thing in its own words, and the two pools it
+        # measured are named as measured.
+        page = "\n".join(box.readout(tight, running))
+        self.assertIn("crew: 1 step(s) running, declaring 3.0 GiB", page)
+        self.assertIn("reserve: what those steps use is already inside", page)
+        self.assertIn("the gate subtracts no memory reserve", page)
 
 
 class FourFixtureTest(unittest.TestCase):
@@ -371,11 +452,11 @@ class HardFloorTest(unittest.TestCase):
 
 
 class AskingStepTest(unittest.TestCase):
-    """`clowder box` must not count the step asking in the gate lines.
+    """`clowder box` must not name the step asking as a running step.
 
     The asking step is still running, so it stays on the crew line; the gate lines
-    ask whether one more step of a class would send, so its cost is subtracted once,
-    not twice.
+    ask whether one more step of a class would send, so the step that asks is not
+    listed among the steps already inside the reading.
     """
 
     class OpenStep:
@@ -395,17 +476,18 @@ class AskingStepTest(unittest.TestCase):
         self.assertEqual(box.asking_step(tasks, None), None)
 
     def test_the_gate_lines_match_a_decision_without_the_asking_step(self) -> None:
-        # 8.5 GiB free with the asking suite counted as running: 8.5 - 3.0 (itself) -
-        # 3.0 = 2.5 GiB, a refusal. With it left out, 8.5 - 3.0 = 5.5 GiB, and the
-        # numbers printed on the gate line are the numbers that decision compared.
+        # The asking suite is running and is named on the crew line. The gate line
+        # asks about one more step, so the asker is not listed among the steps that
+        # decision already knows about, and the numbers on the line are that
+        # decision's numbers.
         live = reading(available_gib=8.5, commit_gib=40.0)
         asking = box.StepCost("t-0001", box.COST_SUITE)
         lines = box.readout(live, [asking], asking="t-0001")
         gate = next(line for line in lines if line.startswith("gate now, a suite step"))
         honest = box.decide(box.COST_SUITE, [], live)
         self.assertIn(honest.reason, gate)
-        self.assertIn("minus 0.0 GiB held and 3.0 GiB needed", gate)
-        self.assertNotIn("3.0 GiB held", gate)
+        self.assertIn("minus 3.0 GiB needed", gate)
+        self.assertNotIn("t-0001 (suite)", gate)
         # The crew line still says the step is running, because it is.
         self.assertIn("1 step(s) running", "\n".join(lines))
 
@@ -417,13 +499,14 @@ class AskingStepTest(unittest.TestCase):
 
 
 class SummaryTest(unittest.TestCase):
-    def test_the_summary_names_the_free_memory_and_the_held_figure(self) -> None:
+    def test_the_summary_names_the_free_memory_and_the_declared_reserve(self) -> None:
         text = box.summary(
             reading(available_gib=20.0),
             [box.StepCost("t-0001", box.COST_SUITE)],
         )
         self.assertIn("box: 20.0 GiB free", text)
-        self.assertIn("3.0 GiB held by 1 running step(s)", text)
+        self.assertIn("3.0 GiB of declared reserve from 1 running step(s)", text)
+        self.assertIn("not subtracted", text)
         self.assertIn("a suite step would send now", text)
 
     def test_the_summary_says_what_a_missing_reading_means(self) -> None:
