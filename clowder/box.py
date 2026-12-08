@@ -596,6 +596,10 @@ TEST_MEMORY = "memory"
 TEST_COMMIT = "commit"
 TEST_HARD_FREE = "hard free"
 TEST_GPU = "GPU"
+# Not a memory test: the record rule that one model leg runs at a time. It refused
+# before this gate compared pools, as a side effect of subtracting declared costs,
+# and it has to keep refusing now that the subtraction is gone.
+TEST_EXCLUSIVE = "exclusive"
 
 
 @dataclass(frozen=True)
@@ -673,6 +677,9 @@ class Decision:
     checked_gpu: bool = False
     # True when the reading was missing, so the gate stood aside.
     unmeasured: bool = False
+    # The name of the rule that refused, when the refusal was not a pool's: the
+    # tests in `checks` may all have had room. Empty when the pools decided.
+    rule: str = ""
 
     @property
     def refused_by(self) -> tuple[str, ...]:
@@ -688,8 +695,8 @@ class Decision:
 
     @property
     def refused_by_label(self) -> str:
-        """Those names as a phrase: "commit", "memory and GPU"."""
-        return _tests_label(self.refused_by)
+        """Those names as a phrase: "commit", "memory and GPU" - or the rule."""
+        return _tests_label(self.refused_by) or self.rule
 
     @property
     def tightest(self) -> TestResult | None:
@@ -765,8 +772,11 @@ def decide(
     inside the reading, and taking the declaration off as well counted it twice. The
     declaration is named in the text as context. The GPU figure is different - it is
     compared against the card's set-aside size, not against a reading of what is in
-    use - so the running legs' declared shares are still subtracted there, and a
-    second model leg is still refused on the card.
+    use - so the running legs' declared shares are still subtracted there.
+
+    One record rule sits above the pools: the model class takes the box alone. A model
+    step is refused while any other step runs, and any other step is refused while a
+    model leg runs. The refusal names the rule, because no pool fell short.
 
     Every test that runs is recorded in `checks` with the number it compared, so a
     refusal names the test that refused as well as the pool it measured.
@@ -882,6 +892,46 @@ def decide(
             )
 
     refused_by = _refusing_names(checks)
+
+    # The model class takes the box alone. It is a record rule, not a measurement -
+    # the GPU counter is too slow to put in a gate, so two model legs cannot be
+    # measured against each other. It used to fall out of subtracting declared costs;
+    # once the declarations stopped being subtracted nothing refused these two cases,
+    # so the rule is stated here.
+    rule = ""
+    model_running = next((step for step in held if klass_of(step.cost).alone), None)
+    if klass.alone and held:
+        rule = TEST_EXCLUSIVE
+        lines.append(
+            f"alone: a model step takes the box alone, and {listed} is running; the "
+            f"record keeps one model leg at a time, whatever the pools read"
+        )
+    elif model_running is not None:
+        rule = TEST_EXCLUSIVE
+        lines.append(
+            f"alone: {model_running.id} ({model_running.cost}) is a model leg, and that "
+            f"class takes the box alone, so a {klass.name} step is refused while it runs"
+        )
+
+    if rule:
+        reason = (
+            f"a {klass.name} step cannot start while {listed} is running: the model "
+            f"class takes the box alone"
+            if klass.alone
+            else f"a {klass.name} step cannot start while {model_running.id} "
+            f"({model_running.cost}) runs: the model class takes the box alone"
+        )
+        return Decision(
+            False,
+            cost,
+            reason,
+            lines=lines,
+            checks=tuple(checks),
+            checked_memory=free_floor is not None,
+            checked_gpu=checked_gpu,
+            rule=rule,
+        )
+
     if refused_by:
         reason = (
             f"a {klass.name} step needs {need:.1f} GiB of memory"
@@ -981,6 +1031,8 @@ def _verdict(name: str, decision: Decision) -> str:
         return f"a {name} step would send now, unmeasured"
     if decision.allowed:
         return f"a {name} step would send now"
+    if decision.rule:
+        return f"a {name} step would not send; the {decision.rule} rule refused it"
     if decision.left_gib is None or decision.floor_gib is None:
         return f"a {name} step would not send; the {decision.refused_by_label} test refused it"
     return (

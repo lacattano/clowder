@@ -116,27 +116,29 @@ class GateTest(unittest.TestCase):
         self.assertTrue(decision.checked_memory)
 
     def test_a_low_free_figure_does_not_refuse_while_commit_headroom_covers_it(self) -> None:
-        # 6.5 GiB free with a suite running leaves 2.5 GiB for a model leg's 4.0, under
-        # the 3.2 GiB free floor. Commit headroom is not thin, so the free test confirms
-        # and does not refuse: the box is warm, not full.
+        # 8.0 GiB free with a browser leg running leaves 2.0 GiB for a browser's 6.0,
+        # under the 3.2 GiB free floor. Commit headroom is not thin, so the free test
+        # confirms and does not refuse: the box is warm, not full.
         decision = box.decide(
-            box.COST_MODEL,
+            box.COST_BROWSER,
             [box.StepCost("t-0001", box.COST_SUITE)],
-            reading(available_gib=6.5),
+            reading(available_gib=8.0),
         )
         self.assertTrue(decision.allowed, decision.reason)
         self.assertEqual(decision.refused_by, ())
         text = "\n".join(decision.lines)
-        self.assertIn("6.5 GiB free", text)
-        self.assertIn("4.0 GiB this model step needs", text)
+        self.assertIn("8.0 GiB free", text)
+        self.assertIn("6.0 GiB this browser step needs", text)
         self.assertIn("3.2 GiB must stay free", text)
         self.assertIn("commit headroom left covers it", decision.reason)
 
     def test_the_same_fit_is_refused_when_commit_headroom_is_thin_too(self) -> None:
         decision = box.decide(
-            box.COST_MODEL,
+            box.COST_BROWSER,
             [box.StepCost("t-0001", box.COST_SUITE)],
-            reading(available_gib=6.0, commit_gib=9.0),
+            # 7.0 free leaves 1.0 for a browser's 6.0: under the free floor, but not
+            # under the hard floor, so exactly the two pools refuse.
+            reading(available_gib=7.0, commit_gib=9.0),
         )
         self.assertFalse(decision.allowed)
         self.assertEqual(decision.refused_by, (box.TEST_COMMIT, box.TEST_MEMORY))
@@ -176,15 +178,19 @@ class GateTest(unittest.TestCase):
         self.assertIn("6.0 GiB of commit headroom must stay free", "\n".join(decision.lines))
 
     def test_the_gpu_floor_refuses_a_leg_that_would_crowd_the_card(self) -> None:
-        # The 27B is resident, so a browser leg would leave less than the 2 GiB the
-        # card must keep. This is the check the CPU number cannot make.
+        # Two browser legs are on an 8 GiB card, so a third would leave less than the
+        # 2 GiB the card must keep. This is the check the CPU number cannot make.
         decision = box.decide(
             box.COST_BROWSER,
-            [box.StepCost("t-0001", box.COST_BROWSER), box.StepCost("t-0002", box.COST_MODEL)],
-            reading(available_gib=40.0, carveout_gib=32.0, gpu_used_gib=0.0),
+            [
+                box.StepCost("t-0001", box.COST_BROWSER),
+                box.StepCost("t-0002", box.COST_BROWSER),
+            ],
+            reading(available_gib=40.0, carveout_gib=8.0, gpu_used_gib=0.0),
         )
         self.assertFalse(decision.allowed)
-        self.assertIn("GPU: 32.0 GiB is set aside", "\n".join(decision.lines))
+        self.assertEqual(decision.rule, "")
+        self.assertIn("GPU: 8.0 GiB is set aside", "\n".join(decision.lines))
 
     def test_no_gpu_size_skips_the_gpu_check_and_keeps_the_cpu_checks(self) -> None:
         decision = box.decide(
@@ -217,7 +223,7 @@ class GateTest(unittest.TestCase):
         # the opposite of the old line, which took its 3.0 GiB off a figure that had
         # already paid for what the suite is really using.
         decision = box.decide(
-            box.COST_MODEL,
+            box.COST_BROWSER,
             [box.StepCost("t-0042", box.COST_SUITE)],
             reading(available_gib=6.0),
         )
@@ -254,18 +260,29 @@ class DoubleCountTest(unittest.TestCase):
         # 6.8 - 3.0 = 3.8 GiB free left, and not 6.8 - 6.0 - 3.0.
         self.assertAlmostEqual(memory_check.left_gib, 3.8, places=1)
 
-    def test_a_running_model_leg_still_stops_another_leg_on_the_card(self) -> None:
-        # The GPU test compares the card's set-aside size with the declared legs, which
-        # is a budget and not a reading, so its arithmetic has not changed.
+    def test_a_suite_is_refused_beside_a_running_model_leg(self) -> None:
+        # The owner's check, 2026-12-03: this used to be allowed once the declarations
+        # stopped being subtracted, because nothing else refused it.
+        resident = [box.StepCost("t-0042", box.COST_MODEL)]
+        decided = box.decide(box.COST_SUITE, resident, reading(available_gib=24.0))
+        self.assertFalse(decided.allowed)
+        self.assertEqual(decided.rule, box.TEST_EXCLUSIVE)
+        self.assertIn("t-0042 (model)", decided.reason)
+        self.assertIn("takes the box alone", decided.reason)
+
+    def test_a_model_leg_is_refused_beside_a_running_suite(self) -> None:
+        running = [box.StepCost("t-0001", box.COST_SUITE)]
+        decided = box.decide(box.COST_MODEL, running, reading(available_gib=24.0))
+        self.assertFalse(decided.allowed)
+        self.assertEqual(decided.rule, box.TEST_EXCLUSIVE)
+        self.assertIn("t-0001 (suite)", decided.reason)
+
+    def test_a_second_model_leg_is_refused(self) -> None:
         resident = [box.StepCost("t-0042", box.COST_MODEL)]
         decided = box.decide(box.COST_MODEL, resident, reading(available_gib=24.0))
         self.assertFalse(decided.allowed)
-        self.assertEqual(decided.refused_by, (box.TEST_GPU,))
-        # Beside a model leg, the CPU pools see room; what refuses a suite there is the
-        # class rule in the dispatcher, which keeps one model leg at a time by the
-        # record (tests/test_cli.py, test_a_model_leg_takes_the_box_alone).
-        beside = box.decide(box.COST_SUITE, resident, reading(available_gib=24.0))
-        self.assertTrue(beside.allowed, beside.reason)
+        self.assertEqual(decided.rule, box.TEST_EXCLUSIVE)
+        self.assertIn("t-0042 (model)", decided.reason)
 
     def test_a_box_genuinely_tight_still_refuses_with_nothing_running(self) -> None:
         # 2.0 GiB free and nothing running: a 3.0 GiB suite would leave -1.0 GiB, under
@@ -376,18 +393,19 @@ class FourFixtureTest(unittest.TestCase):
         self.assertIn("ceiling", memory_check.floor_note)
 
     def test_a_crowded_card_is_refused_by_the_gpu_test(self) -> None:
-        # Not one of the four: the GPU test still has to refuse on its own, so a
-        # second model leg next to the resident 27B is stopped by the card and the
-        # readout says so.
+        # Not one of the four: a second model leg next to the resident 27B is over the
+        # card's budget, and the record rule refuses it as well. Both statements stay
+        # true, and the readout shows the numbers behind the card's refusal.
         resident = [box.StepCost("t-0042", box.COST_MODEL)]
         roomy = measured(available_gib=24.0)
         decided = box.decide(box.COST_MODEL, resident, roomy)
         self.assertFalse(decided.allowed)
         self.assertEqual(decided.refused_by, (box.TEST_GPU,))
-        self.assertIn("GPU test refused it", decided.reason)
+        self.assertEqual(decided.rule, box.TEST_EXCLUSIVE)
         text = "\n".join(box.readout(roomy, resident))
         self.assertIn("test GPU: refuses", text)
         self.assertIn("test memory: passes", text)
+        self.assertIn("takes the box alone", text)
 
     def test_every_test_is_recorded_with_the_numbers_it_compared(self) -> None:
         # A refusal must be checkable by hand: each test says what would be left and

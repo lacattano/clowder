@@ -957,13 +957,17 @@ dedicated usage, and the page file's own use.
   send, and the asker is not one more step. The step is found by the pane the command runs in
   (`HERDR_PANE_ID`), which is also carried in `box --json` as `asking`.
 - **What that allows.** Two suites start together when the measurement covers both. A suite
-  beside a model leg is refused by the state rule below, not by the arithmetic - the CPU pools
-  see the room, and the record is what keeps one model leg at a time. A step with no stated cost
+  beside a model leg is refused by the record rule: the model class takes the box alone, and
+  `decide` says so itself rather than leaving it to the dispatcher. A step with no stated cost
   is never refused, and a box that cannot be read fails open with a warning - a broken probe must
   not block work.
 - **The state gate that survives is the model's.** The GPU counter costs seconds, so it cannot go
   in a gate; the crew cannot measure two model legs against each other, and `model` is the class
-  that takes the box alone. This is the old one-heavy-step gate, kept where it is still true.
+  that takes the box alone. This is the old one-heavy-step gate, kept where it is still true, and
+  `decide` holds it: a model step is refused while any other step runs, and any other step is
+  refused while a model leg runs. It used to fall out of subtracting declared costs; when that
+  subtraction was removed (2026-12-01) nothing refused those two cases, so the rule is written
+  down and named in the refusal.
 - **The numbers are shown where the decision is made.** `start` and the board print each
   in-flight step's class and one line of what the box has left; a refusal prints the checks it
   compared instead of a percentage, and each test's own line - what it would leave, its floor,

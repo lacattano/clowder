@@ -1547,8 +1547,9 @@ def _headroom_refusal(config: Config, cost: str, store: StateStore, agent: str) 
     - the class footprint against the machine's headroom. The two CPU pools are
       measurements taken with the running steps already resident, so their declared
       cost is not subtracted as well - that counted the same memory twice and refused
-      work the box could carry. What refuses a suite beside a model leg is the state
-      rule below, not this arithmetic.
+      work the box could carry. What refuses a suite beside a model leg is the record
+      rule, which `box.decide` states and this function repeats below with the advice
+      a worker needs.
     - the one class that takes the box alone. It is a state gate on purpose: the GPU
       counter is too slow for a gate, so two model legs cannot be measured against
       each other, and the record keeps one at a time.
