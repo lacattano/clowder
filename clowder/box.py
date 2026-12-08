@@ -899,28 +899,30 @@ def decide(
     # once the declarations stopped being subtracted nothing refused these two cases,
     # so the rule is stated here.
     rule = ""
+    reason = ""
     model_running = next((step for step in held if klass_of(step.cost).alone), None)
     if klass.alone and held:
         rule = TEST_EXCLUSIVE
+        reason = (
+            f"a {klass.name} step cannot start while {listed} is running: the model "
+            f"class takes the box alone"
+        )
         lines.append(
             f"alone: a model step takes the box alone, and {listed} is running; the "
             f"record keeps one model leg at a time, whatever the pools read"
         )
     elif model_running is not None:
         rule = TEST_EXCLUSIVE
+        reason = (
+            f"a {klass.name} step cannot start while {model_running.id} "
+            f"({model_running.cost}) runs: the model class takes the box alone"
+        )
         lines.append(
             f"alone: {model_running.id} ({model_running.cost}) is a model leg, and that "
             f"class takes the box alone, so a {klass.name} step is refused while it runs"
         )
 
     if rule:
-        reason = (
-            f"a {klass.name} step cannot start while {listed} is running: the model "
-            f"class takes the box alone"
-            if klass.alone
-            else f"a {klass.name} step cannot start while {model_running.id} "
-            f"({model_running.cost}) runs: the model class takes the box alone"
-        )
         return Decision(
             False,
             cost,
