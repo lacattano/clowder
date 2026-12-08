@@ -1196,7 +1196,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("browser", err)
         self.assertIn("8.0 GiB free", err)
-        self.assertIn("3.0 GiB held", err)
+        self.assertIn("3.0 GiB of declared reserve is not subtracted", err)
         self.assertIn("6.0 GiB this browser step needs", err)
         self.assertIn("3.2 GiB must stay free", err)
         self.assertIn("clowder box", err)
@@ -1447,7 +1447,7 @@ class CliTest(unittest.TestCase):
             code, out, err = self.cli("box", env=self.fake_env(HERDR_PANE_ID="wB:p5"))
         self.assertEqual(code, 0, err)
         gate = next(line for line in out.splitlines() if "gate now, a suite step" in line)
-        self.assertIn("minus 0.0 GiB held and 3.0 GiB needed", gate)
+        self.assertIn("minus 3.0 GiB needed", gate)
         self.assertIn("1 step(s) running", out, "the crew line still lists the asker")
         with mock.patch.object(box, "read", return_value=reading(available_gib=8.5)):
             code, out, err = self.cli("box", "--json", env=self.fake_env(HERDR_PANE_ID="wB:p5"))
@@ -1495,7 +1495,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("- t-0001 maker [suite]: q", out)
         self.assertIn("box: 20.0 GiB free", out)
-        self.assertIn("3.0 GiB held by 1 running step(s)", out)
+        self.assertIn("3.0 GiB of declared reserve from 1 running step(s)", out)
 
     def test_a_no_job_send_to_an_agent_holding_open_work_is_refused(self) -> None:
         # A send lands in the pane and the newest message wins, so a second send

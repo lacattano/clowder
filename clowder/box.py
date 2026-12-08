@@ -38,11 +38,25 @@ seven times that. Free physical is the reclaimable file cache as well, so it is 
 snapshot of what is warm, not of what the box can meet.
 
 THE RULE, in one sentence: a step sends when the commit headroom it leaves after
-the step and the steps already running is at least `min_commit_gib`; the free
-memory it leaves is compared with a tenth of the RAM Windows can see, held between
-1.5 and 4.0 GiB, and that test confirms a refusal only when the commit headroom is
-under its floor too - except that free below `HARD_MIN_FREE_GIB` refuses on its own,
-whatever the commit headroom says. Every refusal names the test that refused.
+the step is at least `min_commit_gib`; the free memory it leaves is compared with a
+tenth of the RAM Windows can see, held between 1.5 and 4.0 GiB, and that test
+confirms a refusal only when the commit headroom is under its floor too - except that
+free below `HARD_MIN_FREE_GIB` refuses on its own, whatever the commit headroom says.
+Every refusal names the test that refused.
+
+WHY A RUNNING STEP IS NOT SUBTRACTED. Free physical and commit headroom are
+measurements, taken with the running steps already resident, so what those steps are
+using is inside both figures. Their declared class cost is an intention - what the
+step was expected to need - and subtracting it from a reading that already carries
+the real use counted the same memory twice. Measured on 2026-11-28: two steps running
+with about 1.7 GiB of working set between them, declared at 6.0 GiB, so the gate took
+6.0 GiB off a free figure that had already paid for 1.7 and refused a 3.0 GiB suite
+on a box with 6.8 GiB free. The declarations were the wrong data, not the reading: a
+suite declares 3.0 GiB and uses a fraction of it, so any scheme that reserves the
+declaration - whole, or only the part not yet spent - keeps refusing work the box can
+carry. The gate now compares the measured pools against the floors and lets the
+reading speak. The declaration still appears in every refusal line, named as context,
+so a reader can see it without it being counted.
 
 WHY THE FREE FLOOR IS PROPORTIONAL AND CLAMPED. A fixed floor was written for one
 size of machine. 4 GiB is 12.6 percent of this box's visible 31.8 GiB and 25
@@ -582,6 +596,10 @@ TEST_MEMORY = "memory"
 TEST_COMMIT = "commit"
 TEST_HARD_FREE = "hard free"
 TEST_GPU = "GPU"
+# Not a memory test: the record rule that one model leg runs at a time. It refused
+# before this gate compared pools, as a side effect of subtracting declared costs,
+# and it has to keep refusing now that the subtraction is gone.
+TEST_EXCLUSIVE = "exclusive"
 
 
 @dataclass(frozen=True)
@@ -659,6 +677,9 @@ class Decision:
     checked_gpu: bool = False
     # True when the reading was missing, so the gate stood aside.
     unmeasured: bool = False
+    # The name of the rule that refused, when the refusal was not a pool's: the
+    # tests in `checks` may all have had room. Empty when the pools decided.
+    rule: str = ""
 
     @property
     def refused_by(self) -> tuple[str, ...]:
@@ -674,8 +695,8 @@ class Decision:
 
     @property
     def refused_by_label(self) -> str:
-        """Those names as a phrase: "commit", "memory and GPU"."""
-        return _tests_label(self.refused_by)
+        """Those names as a phrase: "commit", "memory and GPU" - or the rule."""
+        return _tests_label(self.refused_by) or self.rule
 
     @property
     def tightest(self) -> TestResult | None:
@@ -744,8 +765,18 @@ def decide(
     free test compares what is left with a share of the memory Windows can see
     (`min_free_share`, clamped), and confirms a refusal rather than making one; the
     GPU test compares `min_gpu_gib` of the memory the GPU reserved and refuses on its
-    own. Running steps are subtracted first: that is what makes two suites fit where
-    a suite and a model leg do not.
+    own.
+
+    The two CPU pools are measurements, taken with the running steps already resident,
+    so a running step's declared cost is not subtracted from them: its use is already
+    inside the reading, and taking the declaration off as well counted it twice. The
+    declaration is named in the text as context. The GPU figure is different - it is
+    compared against the card's set-aside size, not against a reading of what is in
+    use - so the running legs' declared shares are still subtracted there.
+
+    One record rule sits above the pools: the model class takes the box alone. A model
+    step is refused while any other step runs, and any other step is refused while a
+    model leg runs. The refusal names the rule, because no pool fell short.
 
     Every test that runs is recorded in `checks` with the number it compared, so a
     refusal names the test that refused as well as the pool it measured.
@@ -771,9 +802,17 @@ def decide(
         )
 
     held = [step for step in steps if klass_of(step.cost).name != COST_NONE]
-    memory_held = sum(klass_of(step.cost).memory_gib for step in held)
+    # What the running steps declared. It is context and the GPU budget, never a
+    # deduction from the two measured pools below.
+    declared = sum(klass_of(step.cost).memory_gib for step in held)
     gpu_held = sum(klass_of(step.cost).gpu_gib for step in held)
     listed = ", ".join(f"{step.id} ({step.cost})" for step in held) or "no running step"
+    inside = (
+        f"; the {len(held)} running step(s) ({listed}) are already inside that "
+        f"reading, so their {declared:.1f} GiB of declared reserve is not subtracted"
+        if held
+        else ""
+    )
 
     lines: list[str] = []
     checks: list[TestResult] = []
@@ -784,22 +823,21 @@ def decide(
 
     # Commit headroom first: it is the pool that decides, so it is the first test a
     # reader meets and the first the refusal text names.
-    commit_left = commit - memory_held - need
+    commit_left = commit - need
     checks.append(
         TestResult(TEST_COMMIT, commit_left, floors.min_commit_gib, "a fixed reserve")
     )
     if floors.min_commit_gib is not None and commit_left < floors.min_commit_gib:
         lines.append(
-            f"commit: {commit:.1f} GiB of headroom, minus {memory_held:.1f} GiB held by "
-            f"{len(held)} running step(s) ({listed}), minus {need:.1f} GiB this "
+            f"commit: {commit:.1f} GiB of headroom, minus {need:.1f} GiB this "
             f"{klass.name} step needs, leaves {commit_left:.1f} GiB; "
-            f"{floors.min_commit_gib:.1f} GiB of commit headroom must stay free"
+            f"{floors.min_commit_gib:.1f} GiB of commit headroom must stay free{inside}"
         )
 
     # The free test confirms the commit one. Free physical is mostly reclaimable file
     # cache, so it is under its floor on a healthy box whenever something is running;
     # refusing on it alone is the mistake this change ends.
-    memory_left = free - memory_held - need
+    memory_left = free - need
     free_floor = floors.free_floor_gib(visible)
     checks.append(
         TestResult(
@@ -812,11 +850,10 @@ def decide(
     )
     if free_floor is not None and memory_left < free_floor:
         lines.append(
-            f"memory: {free:.1f} GiB free, minus {memory_held:.1f} GiB held by "
-            f"{len(held)} running step(s) ({listed}), minus {need:.1f} GiB this "
+            f"memory: {free:.1f} GiB free, minus {need:.1f} GiB this "
             f"{klass.name} step needs, leaves {memory_left:.1f} GiB; "
             f"{free_floor:.1f} GiB must stay free "
-            f"({floors.free_floor_note(visible)})"
+            f"({floors.free_floor_note(visible)}){inside}"
         )
 
     # The last resort: below this much free the box pages itself into a crawl, so
@@ -827,11 +864,10 @@ def decide(
     )
     if floors.min_hard_free_gib is not None and memory_left < floors.min_hard_free_gib:
         lines.append(
-            f"free floor: {free:.1f} GiB free, minus {memory_held:.1f} GiB held by "
-            f"{len(held)} running step(s) ({listed}), minus {need:.1f} GiB this "
+            f"free floor: {free:.1f} GiB free, minus {need:.1f} GiB this "
             f"{klass.name} step needs, leaves {memory_left:.1f} GiB; the hard floor of "
             f"{floors.min_hard_free_gib:.1f} GiB must stay free whatever the commit "
-            f"headroom says"
+            f"headroom says{inside}"
         )
 
     checked_gpu = False
@@ -856,6 +892,48 @@ def decide(
             )
 
     refused_by = _refusing_names(checks)
+
+    # The model class takes the box alone. It is a record rule, not a measurement -
+    # the GPU counter is too slow to put in a gate, so two model legs cannot be
+    # measured against each other. It used to fall out of subtracting declared costs;
+    # once the declarations stopped being subtracted nothing refused these two cases,
+    # so the rule is stated here.
+    rule = ""
+    reason = ""
+    model_running = next((step for step in held if klass_of(step.cost).alone), None)
+    if klass.alone and held:
+        rule = TEST_EXCLUSIVE
+        reason = (
+            f"a {klass.name} step cannot start while {listed} is running: the model "
+            f"class takes the box alone"
+        )
+        lines.append(
+            f"alone: a model step takes the box alone, and {listed} is running; the "
+            f"record keeps one model leg at a time, whatever the pools read"
+        )
+    elif model_running is not None:
+        rule = TEST_EXCLUSIVE
+        reason = (
+            f"a {klass.name} step cannot start while {model_running.id} "
+            f"({model_running.cost}) runs: the model class takes the box alone"
+        )
+        lines.append(
+            f"alone: {model_running.id} ({model_running.cost}) is a model leg, and that "
+            f"class takes the box alone, so a {klass.name} step is refused while it runs"
+        )
+
+    if rule:
+        return Decision(
+            False,
+            cost,
+            reason,
+            lines=lines,
+            checks=tuple(checks),
+            checked_memory=free_floor is not None,
+            checked_gpu=checked_gpu,
+            rule=rule,
+        )
+
     if refused_by:
         reason = (
             f"a {klass.name} step needs {need:.1f} GiB of memory"
@@ -890,8 +968,7 @@ def decide(
         )
     reason = (
         f"a {klass.name} step fits: {commit:.1f} GiB of commit headroom and "
-        f"{free:.1f} GiB free, minus {memory_held:.1f} GiB held and {need:.1f} GiB "
-        f"needed{tail}"
+        f"{free:.1f} GiB free, minus {need:.1f} GiB needed{tail}"
     )
     return Decision(
         True,
@@ -927,7 +1004,7 @@ def summary(
     if reading is None or reading.available_bytes is None:
         return "box: not readable, so no step is refused for memory (the gate fails open)"
     held = [step for step in steps if klass_of(step.cost).name != COST_NONE]
-    memory_held = sum(klass_of(step.cost).memory_gib for step in held)
+    declared = sum(klass_of(step.cost).memory_gib for step in held)
     gpu_held = sum(klass_of(step.cost).gpu_gib for step in held)
     parts = [
         f"box: {_gib(reading.available_bytes)} GiB free",
@@ -940,7 +1017,10 @@ def summary(
     else:
         parts.append("GPU size not readable")
     if held:
-        parts.append(f"{memory_held:.1f} GiB held by {len(held)} running step(s)")
+        parts.append(
+            f"{declared:.1f} GiB of declared reserve from {len(held)} running "
+            f"step(s), already inside the free and commit figures and not subtracted"
+        )
     suite = decide(COST_SUITE, steps, reading, floors)
     model = decide(COST_MODEL, steps, reading, floors)
     verdicts = [_verdict("suite", suite), _verdict("model", model)]
@@ -953,6 +1033,8 @@ def _verdict(name: str, decision: Decision) -> str:
         return f"a {name} step would send now, unmeasured"
     if decision.allowed:
         return f"a {name} step would send now"
+    if decision.rule:
+        return f"a {name} step would not send; the {decision.rule} rule refused it"
     if decision.left_gib is None or decision.floor_gib is None:
         return f"a {name} step would not send; the {decision.refused_by_label} test refused it"
     return (
@@ -1050,16 +1132,19 @@ def readout(
     running = [step for step in steps if klass_of(step.cost).name != COST_NONE]
     if running:
         listed = ", ".join(f"{step.id} ({step.cost})" for step in running)
-        crew = (
-            f"crew: {len(running)} step(s) running, holding "
-            f"{sum(klass_of(step.cost).memory_gib for step in running):.1f} GiB of "
-            f"memory and "
-            f"{sum(klass_of(step.cost).gpu_gib for step in running):.1f} GiB of the GPU "
-            f"({listed})"
+        declared_memory = sum(klass_of(step.cost).memory_gib for step in running)
+        declared_gpu = sum(klass_of(step.cost).gpu_gib for step in running)
+        lines.append(
+            f"crew: {len(running)} step(s) running, declaring {declared_memory:.1f} GiB "
+            f"of memory and {declared_gpu:.1f} GiB of the GPU ({listed})"
+        )
+        lines.append(
+            "reserve: what those steps use is already inside the free and committed "
+            "figures above, so the gate subtracts no memory reserve; the GPU "
+            "declaration is still reserved against the card's set-aside size"
         )
     else:
-        crew = "crew: no step is running, so the crew holds nothing"
-    lines.append(crew)
+        lines.append("crew: no step is running, so the crew holds nothing")
 
     gate_steps = steps_for_gate(steps, asking)
     for name, cost in (("a suite step", COST_SUITE), ("a model step", COST_MODEL)):
