@@ -554,7 +554,7 @@ def build_parser() -> argparse.ArgumentParser:
     j_open.add_argument("--json", action="store_true")
     j_open.set_defaults(handler=cmd_job_open)
 
-    j_close = job_parser("close", "return the worktree to the agent's branch")
+    j_close = job_parser("close", "close the record and free the space, once nothing is open")
     j_close.add_argument("id")
     j_close.add_argument(
         "--delete-branch",
@@ -562,6 +562,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="also delete the job branch, if git agrees it is merged",
     )
     j_close.add_argument("--force", action="store_true")
+    j_close.add_argument(
+        "--reason",
+        metavar="TEXT",
+        help="why the record is being closed anyway; required with --force past an "
+        "open pull request, and written to the audit line",
+    )
+    j_close.add_argument("--by", metavar="NAME", help="who is closing it (audit line)")
     j_close.add_argument("--json", action="store_true")
     j_close.set_defaults(handler=cmd_job_close)
 
@@ -677,7 +684,9 @@ def build_parser() -> argparse.ArgumentParser:
     j_park.add_argument("--json", action="store_true")
     j_park.set_defaults(handler=cmd_job_park)
 
-    j_merge = job_parser("merge", "merge the job's pull request, once the owner has said so")
+    j_merge = job_parser(
+        "merge", "merge the job's pull request, once the owner has passed it and said so"
+    )
     j_merge.add_argument("id")
     j_merge.add_argument("--pr", required=True, help="the pull request number or URL")
     j_merge.add_argument("--json", action="store_true")
@@ -2876,6 +2885,44 @@ def cmd_job_close(args: argparse.Namespace) -> int:
             "--force."
         )
 
+    # A job is not finished while its pull request is open. Seen twice on 2026-12-08
+    # (PR 238, PR 241): the merge failed on conflicts, said so, and close in the same
+    # breath closed the record anyway, leaving a closed job beside an open pull
+    # request - and no way left to record the pass that merge had required (d-0199).
+    merge_failed = job.merged_at is None and job.merge_failed_at is not None
+    pr_unmerged = job.merged_at is None and job.published_at is not None
+    if merge_failed or pr_unmerged:
+        pull = f"pull request {job.pr}" if job.pr else "its pull request"
+        why = (
+            f"its last merge attempt failed at {job.merge_failed_at} ({job.merge_failed_why})"
+            if merge_failed
+            else f"it was published at {job.published_at} and never merged"
+        )
+        if not args.force:
+            raise StateError(
+                f"{job.id} cannot be closed: {pull} is still open, and {why}. Merge it, "
+                f"or pass --force --reason TEXT to close the record anyway - the reason "
+                f"goes in the audit line."
+            )
+        reason = (args.reason or "").strip()
+        if not reason:
+            raise UsageError(
+                f"--force past an open pull request needs --reason TEXT: the audit line "
+                f"must say why {job.id} is being closed unmerged"
+            )
+        audit.append_audit(
+            store.path,
+            {
+                "action": "job-close-forced",
+                "at": now_iso(),
+                "by": args.by or "",
+                "job": job.id,
+                "pr": job.pr,
+                "merge_failed_at": job.merge_failed_at,
+                "reason": reason,
+            },
+        )
+
     base_ref = _release_job_space(config, job, force=args.force)
 
     deleted = False
@@ -3443,23 +3490,42 @@ def cmd_job_pass(args: argparse.Namespace) -> int:
             "--shown and --answer are both required: what he saw, and what he said"
         )
     if not job.review_commit:
-        raise StateError(
-            f"{job.id} has no reviewed commit, so the owner's pass cannot be bound to "
-            f"it. Hand the change over first: {PROGRAM} job handover {job.id}"
+        # A job that was never handed over still needs a commit to bind the pass to:
+        # the branch tip is the code the owner was shown. Without this the order
+        # pass -> publish -> merge was impossible for such a job, which is how d-0182
+        # got a merged job with the owner's pass recorded nowhere.
+        tip = gitcmd.commit_of(job.worktree, job.branch) or gitcmd.commit_of(
+            job.repo_path, job.branch
         )
+        if tip is None or tip == job.base_commit:
+            raise StateError(
+                f"{job.id} has no reviewed commit and nothing committed on "
+                f"{job.branch} beyond its base, so the owner's pass has nothing to be "
+                f"bound to. Save the change first, or hand it over: "
+                f"{PROGRAM} job handover {job.id}"
+            )
+        bound_unreviewed = True
+    else:
+        tip = job.review_commit
+        bound_unreviewed = False
     job.pass_shown = shown
     job.pass_answer = answer
     job.pass_at = now_iso()
     job.pass_by = by
     # Bind the pass to the commit the owner was shown. A forward base merge keeps
     # it an ancestor of the branch; a new writer commit does not.
-    job.pass_commit = job.review_commit
+    job.pass_commit = tip
     store.save()
 
     if args.json:
-        _emit_json({"job": job.to_dict()})
+        _emit_json({"job": job.to_dict(), "bound_to": tip, "reviewed": not bound_unreviewed})
         return 0
     print(f"{job.id}: the owner's pass recorded, by {by} at {job.pass_at}")
+    if bound_unreviewed:
+        print(
+            f"{INDENT}no review was handed over, so the pass is bound to the branch tip "
+            f"{tip[:7]}"
+        )
     return 0
 
 
@@ -3546,10 +3612,10 @@ def cmd_job_word(args: argparse.Namespace) -> int:
     return 0
 
 
-def _require_pass(job: Job) -> None:
+def _require_pass(job: Job, action: str = "published") -> None:
     if not job.has_pass:
         raise StateError(
-            f"{job.id} has no owner's pass, so it cannot be published. Record it with: "
+            f"{job.id} has no owner's pass, so it cannot be {action}. Record it with: "
             f"{PROGRAM} job pass {job.id} --shown TEXT --answer TEXT --by NAME"
         )
 
@@ -3639,6 +3705,9 @@ def cmd_job_publish(args: argparse.Namespace) -> int:
 def cmd_job_merge(args: argparse.Namespace) -> int:
     config, store = _context(args)
     job = store.get_job(args.id)
+    # The pass comes first: a merge lands code the owner has passed, and a record that
+    # shows a merged job with no pass cannot be repaired afterwards (d-0182).
+    _require_pass(job, f"merged with pull request {args.pr}")
     _require_merge_word(job)
     # A parked job's space is detached, so the recorded commit is the only thing
     # that says what the owner's word is for. If the branch moved by hand since it
@@ -3660,7 +3729,23 @@ def cmd_job_merge(args: argparse.Namespace) -> int:
                 "merging now would land code he has not seen. Walk the new commit and "
                 "take a fresh pass, or move the branch back."
             )
-    _merge_pull_request(job, args.pr)
+    # Record what the attempt was aimed at before it runs. A failed merge aborts before
+    # anything is saved, which left `job close` with nothing to refuse on (d-0199).
+    job.pr = args.pr
+    job.merge_failed_at = None
+    job.merge_failed_why = None
+    store.save()
+    try:
+        _merge_pull_request(job, args.pr)
+    except Exception as exc:
+        job.merge_failed_at = now_iso()
+        job.merge_failed_why = (
+            str(exc).strip().splitlines()[0]
+            if str(exc).strip()
+            else ("the merge command failed")
+        )
+        store.save()
+        raise
     # The pull request merged, so the job is finished. Record that first, then
     # close the record the way `job close` does: the branch is kept and the space
     # goes back to the base. Left open, a merged job kept reading as in progress

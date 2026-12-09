@@ -796,8 +796,9 @@ class MessageDisciplineTest(unittest.TestCase):
         # two refusals, and by one for the board's draw stamp (job j-0266), replacing a line
         # that had become false. The number is a cap, not a target; a later section that earns a
         # line moves this number in the same commit. It moved by two for the verifier's scope
-        # (job j-0274): which repo a verifier serves, and when not to offer one.
-        self.assertLessEqual(len(read_skill().splitlines()), 593)
+        # (job j-0274): which repo a verifier serves, and when not to offer one. It moved by
+        # two for the close gate (job j-0363): the flag and the refusal it answers.
+        self.assertLessEqual(len(read_skill().splitlines()), 595)
 
 
 class AsciiTest(unittest.TestCase):
