@@ -106,7 +106,7 @@ clowder job list [--all]
 clowder job handover <job-id> [--to verifier] [--name AGENT]
 clowder job pin <job-id> [--to verifier] [--name AGENT] [--commit SHA]
 clowder job park <job-id> [--by NAME]
-clowder job close <job-id> [--delete-branch]
+clowder job close <job-id> [--delete-branch] [--force --reason TEXT]
 clowder dispatch <agent> <repo> <brief...> [--job ID] [--shape ship|scout] [--worktree PATH] [--cost CLASS] [--heavy] [--from NAME]
 clowder tasks [--open] [--agent A] [--repo R]
 clowder inbox [--json]
@@ -231,7 +231,9 @@ Always pass `--title` in his words: it is the name a landed change carries to hi
   run from starting at the same time in one space.
 - `job close` takes the branch off and **keeps it**, because the branch is the record of the
   work, and leaves the space free with its install intact. `--delete-branch` removes it, and git
-  refuses when it is not merged.
+  refuses when it is not merged. It refuses while the job's pull request is still open or its
+  last merge attempt failed; `--force --reason TEXT` closes the record anyway, and the reason is
+  written to the audit line.
 - Every agent needs a space of its own. `clowder agents` shows what each space holds, and marks
   any agent sitting in the main checkout, because that one shares a space with the user and with
   every other agent there.

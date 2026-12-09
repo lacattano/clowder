@@ -26,6 +26,7 @@ from clowder.board import BoardData, waiting_on_you
 from clowder.board import waiting_on_you as board_waiting_on_you
 from clowder.config import load_config
 from clowder.defects import DefectStore
+from clowder.errors import GitError
 from clowder.mux import MuxResult
 from clowder.state import (
     ABANDONED,
@@ -2271,27 +2272,6 @@ class CliTest(unittest.TestCase):
         self.assertEqual(job["pass_by"], "lacattano")
         self.assertTrue(job["pass_at"])
 
-    def test_a_pass_is_refused_without_a_reviewed_commit(self) -> None:
-        # The pass is bound to the reviewed commit; without one there is nothing to
-        # bind, so the pass is refused rather than silently unbinding later.
-        job_id, _ = self.open_a_job()
-        code, _, err = self.cli(
-            "job",
-            "pass",
-            job_id,
-            "--shown",
-            "the diff",
-            "--answer",
-            "yes",
-            "--by",
-            "lacattano",
-            env=self.state_env(),
-        )
-        self.assertEqual(code, 1)
-        self.assertIn("no reviewed commit", err)
-        job = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]
-        self.assertIsNone(job["pass_at"], "nothing was recorded")
-
     def test_a_worker_cannot_record_the_owner_s_pass(self) -> None:
         job_id, _ = self.open_a_job()
         code, _, err = self.cli(
@@ -2343,6 +2323,159 @@ class CliTest(unittest.TestCase):
         self.assertIn("no owner's pass", err)
         self.assertIn(f"job pass {job_id}", err)
 
+    def test_merge_is_refused_without_a_pass(self) -> None:
+        # d-0182: merge accepted a merge with no pass, and once merged the pass could
+        # never be recorded - so the gate was bypassed and his word was lost.
+        job_id, folder = self.open_a_job()
+        self.save_as_crew(folder)
+        self.merge_word(job_id)
+        with mock.patch.object(cli, "_merge_pull_request") as merge:
+            code, _, err = self.cli("job", "merge", job_id, "--pr", "9", env=self.state_env())
+        self.assertEqual(code, 1)
+        self.assertIn("no owner's pass", err)
+        self.assertIn("cannot be merged with pull request 9", err)
+        merge.assert_not_called()
+        job = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]
+        self.assertIsNone(job["merged_at"], "nothing was merged")
+        self.assertEqual(job["merge_word"], "merge it", "his word is kept, waiting")
+
+    def test_the_pass_binds_to_the_branch_tip_when_no_review_was_handed_over(self) -> None:
+        # The other half of d-0182: with no reviewed commit, `job pass` refused, so the
+        # order pass -> publish -> merge was impossible for a job nobody handed over.
+        # The tip is the code the owner was shown, and the command says which commit.
+        job_id, folder = self.open_a_job()
+        tip = self.save_as_crew(folder)
+        code, out, err = self.cli(
+            "job",
+            "pass",
+            job_id,
+            "--shown",
+            "the diff of task/refund",
+            "--answer",
+            "yes, ship it",
+            "--by",
+            "lacattano",
+            env=self.state_env(),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"bound to the branch tip {tip[:7]}", out)
+        job = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]
+        self.assertEqual(job["pass_commit"], tip)
+        self.assertTrue(job["pass_at"])
+
+    def test_a_pass_with_nothing_committed_is_still_refused(self) -> None:
+        job_id, _ = self.open_a_job()
+        code, _, err = self.cli(
+            "job",
+            "pass",
+            job_id,
+            "--shown",
+            "the diff",
+            "--answer",
+            "yes",
+            "--by",
+            "lacattano",
+            env=self.state_env(),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("nothing committed", err)
+        job = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]
+        self.assertIsNone(job["pass_at"], "nothing was recorded")
+
+    def a_merge_that_fails(self, job_id: str) -> None:
+        """The record after a merge that gh refused: the attempt and its failure."""
+        with mock.patch.object(
+            cli, "_merge_pull_request", side_effect=GitError("gh: pull request 9 conflicts")
+        ):
+            code, _, err = self.cli("job", "merge", job_id, "--pr", "9", env=self.state_env())
+        self.assertEqual(code, 2, "a git failure keeps git's exit code")
+        self.assertIn("conflicts", err)
+        job = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]
+        self.assertEqual(job["pr"], "9")
+        self.assertTrue(job["merge_failed_at"])
+
+    def test_close_is_refused_after_a_failed_merge(self) -> None:
+        # d-0199, seen twice: the merge failed on conflicts, and close in the same
+        # sequence closed the record anyway, leaving a closed job beside an open pull
+        # request - and no way left to record the pass the merge had required.
+        job_id, folder = self.open_a_job()
+        self.save_as_crew(folder)
+        self.owner_pass(job_id)
+        self.merge_word(job_id)
+        self.a_merge_that_fails(job_id)
+
+        code, _, err = self.cli("job", "close", job_id, env=self.state_env())
+        self.assertEqual(code, 1)
+        self.assertIn("pull request 9 is still open", err)
+        self.assertIn("last merge attempt failed", err)
+        self.assertIn("conflicts", err)
+        job = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]
+        self.assertIsNone(job["closed_at"], "the record still says the job is open")
+
+    def test_close_past_an_open_pull_request_needs_a_reason_and_audits_it(self) -> None:
+        job_id, folder = self.open_a_job()
+        self.save_as_crew(folder)
+        self.owner_pass(job_id)
+        self.merge_word(job_id)
+        self.a_merge_that_fails(job_id)
+
+        code, _, err = self.cli("job", "close", job_id, "--force", env=self.state_env())
+        self.assertEqual(code, 1)
+        self.assertIn("needs --reason", err)
+
+        code, _, err = self.cli(
+            "job",
+            "close",
+            job_id,
+            "--force",
+            "--reason",
+            "the work moved to another branch",
+            "--by",
+            "topcat",
+            env=self.state_env(),
+        )
+        self.assertEqual(code, 0, err)
+        job = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]
+        self.assertTrue(job["closed_at"])
+        line = json.loads(
+            (self.root / "state.json.audit").read_text(encoding="utf-8").splitlines()[-1]
+        )
+        self.assertEqual(line["action"], "job-close-forced")
+        self.assertEqual(line["job"], job_id)
+        self.assertEqual(line["pr"], "9")
+        self.assertEqual(line["reason"], "the work moved to another branch")
+        self.assertEqual(line["by"], "topcat")
+
+    def test_close_is_refused_while_a_published_job_is_unmerged(self) -> None:
+        job_id, folder = self.open_a_job()
+        self.save_as_crew(folder)
+        self.owner_pass(job_id)
+        with mock.patch.object(cli, "_publish_branch"):
+            code, _, err = self.cli("job", "publish", job_id, env=self.state_env())
+        self.assertEqual(code, 0, err)
+
+        code, _, err = self.cli("job", "close", job_id, env=self.state_env())
+        self.assertEqual(code, 1)
+        self.assertIn("still open", err)
+        self.assertIn("published at", err)
+        self.assertIsNone(
+            json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]["closed_at"]
+        )
+
+    def test_close_still_closes_a_job_with_nothing_open(self) -> None:
+        job_id, _ = self.open_a_job()
+        code, out, err = self.cli("job", "close", job_id, env=self.state_env())
+        self.assertEqual(code, 0, err)
+        self.assertIn("closed", out)
+        self.assertTrue(
+            json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]["closed_at"]
+        )
+        self.assertFalse(
+            (self.root / "state.json.audit").is_file()
+            and "job-close-forced"
+            in (self.root / "state.json.audit").read_text(encoding="utf-8")
+        )
+
     def test_publish_proceeds_once_the_pass_is_recorded(self) -> None:
         job_id, maker_folder = self.open_a_job()
         self.save_as_crew(maker_folder)
@@ -2366,8 +2499,10 @@ class CliTest(unittest.TestCase):
         self.assertIn("no owner's merge word", err)
         self.assertIn(f"job word {job_id}", err)
 
-    def test_merge_proceeds_once_the_word_is_recorded(self) -> None:
-        job_id, _ = self.open_a_job()
+    def test_merge_proceeds_once_the_pass_and_the_word_are_recorded(self) -> None:
+        job_id, folder = self.open_a_job()
+        self.save_as_crew(folder)
+        self.owner_pass(job_id)
         code, _, err = self.cli(
             "job",
             "word",
@@ -2395,6 +2530,8 @@ class CliTest(unittest.TestCase):
         # progress. The merge finishes the job: it closes the record and frees the
         # space like `job close`, while keeping the branch.
         job_id, maker_folder = self.open_a_job()
+        self.save_as_crew(maker_folder)
+        self.owner_pass(job_id)
         self.assertEqual(
             self.cli(
                 "job",
@@ -6129,8 +6266,8 @@ class CliTest(unittest.TestCase):
     def test_a_landing_appears_after_a_read_with_no_refresh(self) -> None:
         code, out, err = self.cli("catchup", env=self.fake_env())
         self.assertEqual(code, 0, err)
-        job_id, _ = self.open_a_job("evidence")
-        self.merge_word(job_id)
+        job_id, folder = self.open_a_job("evidence")
+        self.the_owner_passes_and_says_merge(job_id, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", job_id, "--pr", "87", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -6302,8 +6439,8 @@ class CliTest(unittest.TestCase):
         self.assertIn("Still happening: a bundle carries a machine name", out)
 
     def test_all_on_a_first_read_says_everything_not_a_week(self) -> None:
-        job_id, _ = self.open_a_job("arrival-keys")
-        self.merge_word(job_id)
+        job_id, folder = self.open_a_job("arrival-keys")
+        self.the_owner_passes_and_says_merge(job_id, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", job_id, "--pr", "87", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -6313,10 +6450,10 @@ class CliTest(unittest.TestCase):
         self.assertNotIn("last 7 days", out)
 
     def test_a_landed_line_uses_the_title_not_the_label(self) -> None:
-        job_id, _ = self.open_a_job(
+        job_id, folder = self.open_a_job(
             "arrival-keys", extra=("--title", "the arrival keys are checked first")
         )
-        self.merge_word(job_id)
+        self.the_owner_passes_and_says_merge(job_id, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", job_id, "--pr", "87", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -6326,8 +6463,8 @@ class CliTest(unittest.TestCase):
         self.assertNotIn("Now live: arrival-keys", out)
 
     def test_a_job_with_no_title_lands_with_its_label(self) -> None:
-        job_id, _ = self.open_a_job("arrival-keys")
-        self.merge_word(job_id)
+        job_id, folder = self.open_a_job("arrival-keys")
+        self.the_owner_passes_and_says_merge(job_id, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", job_id, "--pr", "87", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -6338,10 +6475,10 @@ class CliTest(unittest.TestCase):
     def test_a_later_read_is_unchanged_by_the_first_read_bound(self) -> None:
         code, _, err = self.cli("catchup", env=self.fake_env())  # the first read
         self.assertEqual(code, 0, err)
-        job_id, _ = self.open_a_job(
+        job_id, folder = self.open_a_job(
             "arrival-keys", extra=("--title", "the arrival keys are checked first")
         )
-        self.merge_word(job_id)
+        self.the_owner_passes_and_says_merge(job_id, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", job_id, "--pr", "87", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -6405,8 +6542,8 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.cli("board", env=self.fake_env())
 
-        job_id, _ = self.open_a_job("evidence")
-        self.merge_word(job_id)
+        job_id, folder = self.open_a_job("evidence")
+        self.the_owner_passes_and_says_merge(job_id, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", job_id, "--pr", "87", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -6433,8 +6570,8 @@ class CliTest(unittest.TestCase):
             code, _, err = self.cli("catchup", env=self.fake_env())
         self.assertEqual(code, 0, err)
 
-        job_id, _ = self.open_a_job("evidence")
-        self.merge_word(job_id)
+        job_id, folder = self.open_a_job("evidence")
+        self.the_owner_passes_and_says_merge(job_id, folder)
         with (
             mock.patch.object(cli, "now_iso", return_value=stamp),
             mock.patch.object(cli, "_merge_pull_request"),
@@ -7293,6 +7430,19 @@ class CliTest(unittest.TestCase):
         stored = json.loads((self.root / "defects.json").read_text(encoding="utf-8"))
         return stored["defects"][defect_id]
 
+    def the_owner_passes_and_says_merge(self, job_id: str, folder: str | Path) -> None:
+        """The order the record needs: a save, the owner's pass, then his merge word.
+
+        No handover, so the pass binds to the branch tip - which is the path d-0182
+        opened and this fix keeps open for a job nobody reviewed.
+        """
+        job = StateStore(self.state).get_job(job_id)
+        tip = gitcmd.commit_of(str(folder), "HEAD")
+        if tip is None or tip == job.base_commit:
+            self.save_as_crew(folder)
+        self.owner_pass(job_id)
+        self.merge_word(job_id)
+
     def merge_word(self, job_id: str) -> None:
         code, _, err = self.cli(
             "job",
@@ -7331,8 +7481,8 @@ class CliTest(unittest.TestCase):
         for line in ("a bundle carries a machine name", "the board clips a long answer"):
             code, _, err = self.cli("defects", "add", "--line", line, env=self.fake_env())
             self.assertEqual(code, 0, err)
-        job_id, _ = self.open_a_job("evidence", extra=("--defect", "d-0001"))
-        self.merge_word(job_id)
+        job_id, folder = self.open_a_job("evidence", extra=("--defect", "d-0001"))
+        self.the_owner_passes_and_says_merge(job_id, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, out, err = self.cli(
                 "job", "merge", job_id, "--pr", "87", env=self.state_env()
@@ -7363,8 +7513,8 @@ class CliTest(unittest.TestCase):
             "defects", "add", "--line", "a bundle carries a machine name", env=self.fake_env()
         )
         before = (self.root / "defects.json").read_text(encoding="utf-8")
-        job_id, _ = self.open_a_job()
-        self.merge_word(job_id)
+        job_id, folder = self.open_a_job()
+        self.the_owner_passes_and_says_merge(job_id, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, out, err = self.cli("job", "merge", job_id, "--pr", "9", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -7409,14 +7559,14 @@ class CliTest(unittest.TestCase):
         self.cli(
             "defects", "add", "--line", "a bundle carries a machine name", env=self.fake_env()
         )
-        first, _ = self.open_a_job("evidence", extra=("--defect", "d-0001"))
+        first, folder = self.open_a_job("evidence", extra=("--defect", "d-0001"))
         second = "j-0002"
-        self.write_job(second, "task/evidence")
+        self.write_job(second, "task/evidence", pass_at="2026-01-01T00:00:00Z")
         code, out, err = self.cli(
             "defects", "link", "d-0001", "--job", second, env=self.state_env()
         )
         self.assertEqual(code, 0, err)
-        self.merge_word(first)
+        self.the_owner_passes_and_says_merge(first, folder)
         self.merge_word(second)
 
         with mock.patch.object(cli, "_merge_pull_request"):
@@ -7457,8 +7607,8 @@ class CliTest(unittest.TestCase):
         self.cli(
             "defects", "add", "--line", "a bundle carries a machine name", env=self.fake_env()
         )
-        first, _ = self.open_a_job("one", extra=("--defect", "d-0001"))
-        self.merge_word(first)
+        first, folder = self.open_a_job("one", extra=("--defect", "d-0001"))
+        self.the_owner_passes_and_says_merge(first, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", first, "--pr", "87", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -7476,8 +7626,8 @@ class CliTest(unittest.TestCase):
         self.assertIsNone(again["fixed_at"])
         self.assertIsNone(again["fixed_pr"])
 
-        second, _ = self.open_a_job("two", extra=("--defect", "d-0001"))
-        self.merge_word(second)
+        second, folder = self.open_a_job("two", extra=("--defect", "d-0001"))
+        self.the_owner_passes_and_says_merge(second, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", second, "--pr", "88", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -7492,8 +7642,8 @@ class CliTest(unittest.TestCase):
         self.cli(
             "defects", "add", "--line", "a bundle carries a machine name", env=self.fake_env()
         )
-        first, _ = self.open_a_job("one", extra=("--defect", "d-0001"))
-        self.merge_word(first)
+        first, folder = self.open_a_job("one", extra=("--defect", "d-0001"))
+        self.the_owner_passes_and_says_merge(first, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", first, "--pr", "87", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -7515,8 +7665,8 @@ class CliTest(unittest.TestCase):
         self.assertIsNone(again["fixed_at"])
         self.assertIsNone(again["fixed_pr"])
 
-        second, _ = self.open_a_job("two", extra=("--defect", "d-0001"))
-        self.merge_word(second)
+        second, folder = self.open_a_job("two", extra=("--defect", "d-0001"))
+        self.the_owner_passes_and_says_merge(second, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", second, "--pr", "88", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -7529,13 +7679,13 @@ class CliTest(unittest.TestCase):
         self.cli(
             "defects", "add", "--line", "a bundle carries a machine name", env=self.fake_env()
         )
-        first, _ = self.open_a_job("one", extra=("--defect", "d-0001"))
-        self.merge_word(first)
+        first, folder = self.open_a_job("one", extra=("--defect", "d-0001"))
+        self.the_owner_passes_and_says_merge(first, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", first, "--pr", "87", env=self.state_env())
         self.assertEqual(code, 0, err)
 
-        second, _ = self.open_a_job("two")
+        second, folder = self.open_a_job("two")
         code, _, err = self.cli(
             "defects",
             "add",
@@ -7553,7 +7703,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(again["jobs"], [second], "the new job only, not the closed one")
         self.assertIsNone(again["fixed_at"])
 
-        self.merge_word(second)
+        self.the_owner_passes_and_says_merge(second, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", second, "--pr", "88", env=self.state_env())
         self.assertEqual(code, 0, err)
@@ -7587,7 +7737,7 @@ class CliTest(unittest.TestCase):
     def test_a_merge_never_rewrites_an_accepted_workaround(self) -> None:
         # Blocker 2: an accepted workaround stored a link, and the merge turned it into
         # a fix, throwing away the owner's decision.
-        job_id, _ = self.open_a_job()
+        job_id, folder = self.open_a_job()
         code, _, err = self.cli(
             "defects",
             "add",
@@ -7602,7 +7752,7 @@ class CliTest(unittest.TestCase):
             env=self.state_env(),
         )
         self.assertEqual(code, 0, err)
-        self.merge_word(job_id)
+        self.the_owner_passes_and_says_merge(job_id, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, out, err = self.cli(
                 "job", "merge", job_id, "--pr", "87", env=self.state_env()
@@ -7640,11 +7790,11 @@ class CliTest(unittest.TestCase):
         self.cli(
             "defects", "add", "--line", "a bundle carries a machine name", env=self.fake_env()
         )
-        first, _ = self.open_a_job("one", extra=("--defect", "d-0001"))
+        first, folder = self.open_a_job("one", extra=("--defect", "d-0001"))
         second = "j-0002"
-        self.write_job(second, "task/two")
+        self.write_job(second, "task/two", pass_at="2026-01-01T00:00:00Z")
         self.cli("defects", "link", "d-0001", "--job", second, env=self.state_env())
-        self.merge_word(first)
+        self.the_owner_passes_and_says_merge(first, folder)
         with mock.patch.object(cli, "_merge_pull_request"):
             code, _, err = self.cli("job", "merge", first, "--pr", "87", env=self.state_env())
         self.assertEqual(code, 0, err)

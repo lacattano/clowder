@@ -229,6 +229,12 @@ class Job:
     merge_word_by: str | None = None
     published_at: str | None = None
     merged_at: str | None = None
+    # The pull request the job's merge was aimed at, and the last attempt that did not
+    # merge. `job close` reads them: closing the record beside an open pull request is
+    # the defect d-0199, and a failed merge used to leave nothing behind to refuse on.
+    pr: str | None = None
+    merge_failed_at: str | None = None
+    merge_failed_why: str | None = None
     # A published job, waiting only on the owner's merge word, parks its branch:
     # the space goes back to the base and is free for the next job, while the
     # branch and the commit the owner's word was for stay on the record. Parking

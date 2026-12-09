@@ -307,12 +307,21 @@ an hour of being told he could not read code. So the gate is in the tool.
 A job carries two recorded words from the owner, separate from each other:
 
 - A **pass**: what he was shown, what he answered, who gave it, and when. It lets the branch be
-  published.
+  published, and the merge now reads it too. It binds to the reviewed commit, or to the branch
+  tip when the change was never handed over - a job nobody reviewed still has code he passed.
 - A **merge word**: his words, who gave it, and when. It lets the pull request be merged.
 
-`clowder job publish` refuses without a pass. `clowder job merge` refuses without a merge word.
-`clowder job close --delete-branch` refuses without a merge word, on top of git's own merged
-check. Each refusal names the record command. No flag skips a gate in silence.
+`clowder job publish` refuses without a pass. `clowder job merge` refuses without a pass and a
+merge word: a merge lands code he passed, and a record that shows a merged job with no pass
+cannot be repaired afterwards (d-0182, 2026-11-28, on the 0.1.2 release). `clowder job
+close --delete-branch` refuses without a merge word, on top of git's own merged check. Each
+refusal names the record command. No flag skips a gate in silence.
+
+Two more refusals keep the record matching the pull request it is about (d-0199, seen twice on
+2026-12-08): `job close` refuses while the job's pull request is still open - it was published and
+never merged - or while its last merge attempt failed, which is now recorded with the attempt.
+`--force --reason TEXT` closes the record anyway, and the reason goes into the audit line. A job
+abandoned on purpose is the case that flag is for; a failed merge is not.
 
 Who gives the words is the owner, and the record names him. A worker role cannot record one: the
 record commands refuse a `--by` that names a worker. The tool cannot prove who typed a command,
