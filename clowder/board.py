@@ -253,6 +253,33 @@ FILTER_SCRIPT = """
     try { window.sessionStorage.setItem(place, String(window.scrollY)); } catch (err) {}
   });
 
+  // An owner row he opened stays open across the reload (d-0236). The file is rewritten
+  // by every state change and the browser re-reads it, which used to close the detail
+  // while he was reading it. Each row is remembered by its own key - the change's name
+  // and the row's kind - never by its place in the list: the list renumbers, and a row
+  // can leave it, so a position would open whatever came next.
+  var ownerRowsPlace = 'clowder-open-owner-rows';
+  var openOwnerRows = {};
+  try {
+    var remembered = JSON.parse(window.sessionStorage.getItem(ownerRowsPlace) || '[]');
+    for (var r = 0; r < remembered.length; r++) { openOwnerRows[remembered[r]] = true; }
+  } catch (err) { openOwnerRows = {}; }
+  function rememberOwnerRows() {
+    try {
+      window.sessionStorage.setItem(ownerRowsPlace, JSON.stringify(Object.keys(openOwnerRows)));
+    } catch (err) {}
+  }
+  var ownerDetails = document.querySelectorAll('details[data-owner-row]');
+  for (var o = 0; o < ownerDetails.length; o++) {
+    var row = ownerDetails[o];
+    if (openOwnerRows[row.getAttribute('data-owner-row')]) { row.open = true; }
+    row.addEventListener('toggle', function () {
+      var key = this.getAttribute('data-owner-row');
+      if (this.open) { openOwnerRows[key] = true; } else { delete openOwnerRows[key]; }
+      rememberOwnerRows();
+    });
+  }
+
   // A page older than a few minutes says so, and says why: the record has not changed
   // since it was written. A page that is stale in silence is the thing he complained
   // about, so this line is never allowed to look fresh while it is not.
@@ -731,6 +758,16 @@ def front_door_label(data: BoardData) -> str:
     return data.front_door_name or "the front door"
 
 
+def _owner_row_key(item: owner_mod.Waiting) -> str:
+    """What an opened owner row is remembered by, across a reload (d-0236).
+
+    The change's own name plus the row's kind: the name is what he replies with, and the
+    kind keeps two rows on one change apart. Never the row's place in the list - the
+    list renumbers, and a row can leave it.
+    """
+    return f"{item.kind}:{item.name}"
+
+
 def waiting_on_you(data: BoardData) -> list[str]:
     """Only what the owner must do, from the one list both views render.
 
@@ -758,8 +795,11 @@ def waiting_on_you(data: BoardData) -> list[str]:
         # word that answers it, then how long it waited. The body he was shown before -
         # the options and what each costs - is folded behind a click, never printed on
         # the page by default.
+        # The row's key is what the page remembers an opened detail by across a reload:
+        # the change's own name and the row's kind, never its place in the list.
         detail = (
-            f"<details class='more'><summary>the detail</summary>"
+            f"<details class='more' data-owner-row=\"{_e(_owner_row_key(item))}\">"
+            f"<summary>the detail</summary>"
             f"<div class='owner-detail'>{_e(item.detail)}</div></details>"
             if item.detail
             else ""
