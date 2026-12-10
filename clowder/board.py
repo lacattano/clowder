@@ -234,6 +234,13 @@ details.more .full { margin-top: .25rem; }
 .pill.phase-post-launch { color: var(--muted); }
 """
 
+# The attribute an owner row is keyed by, and the sessionStorage key its open state is
+# kept under. The script and the markup must name the same two strings - a rename on one
+# side alone is a silent loss of the open state - so they live here and the page test
+# holds the script to them.
+OWNER_ROW_ATTR = "data-owner-row"
+OWNER_OPEN_KEY = "clowder-open-owner-rows"
+
 # Client-side filtering over the data already on the page: no server, no store, no query
 # engine. Each filter reads `data-<name>` off a row, using the column names in
 # FILTERABLE_FIELDS; an age is computed from the row's `created` timestamp rather than
@@ -761,11 +768,15 @@ def front_door_label(data: BoardData) -> str:
 def _owner_row_key(item: owner_mod.Waiting) -> str:
     """What an opened owner row is remembered by, across a reload (d-0236).
 
-    The change's own name plus the row's kind: the name is what he replies with, and the
-    kind keeps two rows on one change apart. Never the row's place in the list - the
-    list renumbers, and a row can leave it.
+    The row's own record and its kind: the task id for a decision, the job id for a
+    change row, with the kind keeping an owner item apart from a merge line on one
+    change. Never the name he replies with, and never the row's place in the list: a
+    name moves when a decision on the same change clears and the survivor takes it over,
+    which would hand one record's open state to another (the review of j-0383 built
+    exactly that). The id does not move, and it does not change when a job gains its pull
+    request number, so an opened row stays open through a rename.
     """
-    return f"{item.kind}:{item.name}"
+    return f"{item.kind}:{item.id}"
 
 
 def waiting_on_you(data: BoardData) -> list[str]:
@@ -798,7 +809,7 @@ def waiting_on_you(data: BoardData) -> list[str]:
         # The row's key is what the page remembers an opened detail by across a reload:
         # the change's own name and the row's kind, never its place in the list.
         detail = (
-            f"<details class='more' data-owner-row=\"{_e(_owner_row_key(item))}\">"
+            f"<details class='more' {OWNER_ROW_ATTR}=\"{_e(_owner_row_key(item))}\">"
             f"<summary>the detail</summary>"
             f"<div class='owner-detail'>{_e(item.detail)}</div></details>"
             if item.detail

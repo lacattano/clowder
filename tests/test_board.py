@@ -7,7 +7,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from clowder.board import (
+    FILTER_SCRIPT,
     FILTERABLE_FIELDS,
+    OWNER_OPEN_KEY,
+    OWNER_ROW_ATTR,
     BoardAgent,
     BoardData,
     _task_fields,
@@ -640,9 +643,13 @@ class WaitingTest(unittest.TestCase):
         )
         page = render_board(data(tasks=[first]))
         keys = re.findall(r'data-owner-row="([^"]+)"', page)
-        self.assertEqual(keys, ["decision:t-0041"], "the key is the row's own name")
-        self.assertIn("clowder-open-owner-rows", page, "the open rows have one store")
+        self.assertEqual(keys, ["decision:t-0041"], "the key is the row's own record")
+        self.assertIn(OWNER_OPEN_KEY, page, "the open rows have one store")
         self.assertIn("row.open = true", page, "the saved row is reopened after render")
+        # The markup and the script must name the same two strings; a rename on one
+        # side alone would quietly lose the open state, and no browser run is in CI.
+        self.assertIn(OWNER_ROW_ATTR, FILTER_SCRIPT)
+        self.assertIn(OWNER_OPEN_KEY, FILTER_SCRIPT)
         # The same record drawn again - the reload he sees - carries the same key, so a
         # row saved as open is found by name and not by where it happened to sit.
         again = render_board(data(tasks=[first]))
@@ -671,6 +678,47 @@ class WaitingTest(unittest.TestCase):
         self.assertEqual(sorted(before), ["decision:t-0041", "decision:t-0042"])
         self.assertEqual(after, ["decision:t-0042"], "the survivor keeps its own key")
         self.assertNotIn("decision:t-0041", after, "the row that left cannot be reopened")
+
+    def test_a_departed_row_s_key_never_lands_on_another_record(self) -> None:
+        # The reviewer's blocker, without a browser. Because a cleared decision's
+        # survivor takes over the change's name, a name is not a record: keyed by name,
+        # the departed row's saved key was the successor's key, and the successor
+        # rendered open though nobody opened it. Keyed by the record, page B carries the
+        # survivor's own key and never the departed one. Pure Python, so CI runs it.
+        change = job("j-0001", pr="116")
+        first = task(
+            "t-0041",
+            job="j-0001",
+            owner_item="refund or credit?",
+            owner_item_at="2026-12-10T09:00:00Z",
+            owner_detail="A costs X.",
+        )
+        second = task(
+            "t-0042",
+            job="j-0001",
+            owner_item="14 days or 30?",
+            owner_item_at="2026-12-10T10:00:00Z",
+            owner_detail="B costs Y.",
+        )
+
+        def key_on(lines: list[str], heading: str) -> str:
+            line = next(line for line in lines if heading in line)
+            match = re.search(r'data-owner-row="([^"]+)"', line)
+            self.assertIsNotNone(match, "the row has no key to remember it by")
+            return match.group(1)
+
+        page_a = waiting_on_you(data(jobs=[change], tasks=[first, second]))
+        page_b = waiting_on_you(data(jobs=[change], tasks=[second]))
+        departed = key_on(page_a, "refund or credit?")
+        survivor_before = key_on(page_a, "14 days or 30?")
+        survivor_after = key_on(page_b, "14 days or 30?")
+
+        self.assertNotEqual(survivor_before, departed, "two records, two keys")
+        self.assertEqual(survivor_after, survivor_before, "the survivor keeps its own key")
+        self.assertNotIn(departed, "\n".join(page_b), "the departed key is not in page B")
+        # The page carries these same keys, so this is what the script reads.
+        self.assertIn(departed, render_board(data(jobs=[change], tasks=[first, second])))
+        self.assertNotIn(departed, render_board(data(jobs=[change], tasks=[second])))
 
     def test_two_decisions_on_one_change_answer_to_different_names(self) -> None:
         # A decision outlives the step that made it, so a closed step's decision and a
@@ -760,8 +808,11 @@ class WaitingTest(unittest.TestCase):
         merge = job("j-0378", pr="110", pass_at=now_iso(), published_at=now_iso())
         waiting = waiting_on_you(data(jobs=[merge]))
         self.assertEqual(len(waiting), 1)
-        self.assertIn("PR 110", waiting[0])
-        self.assertNotIn("j-0378", waiting[0], "the pull request number is the name")
+        # The row key holds the job id; it is not a name on the page, so count what he
+        # reads.
+        visible = re.sub(r'data-owner-row="[^"]*"', "", waiting[0])
+        self.assertIn("PR 110", visible)
+        self.assertNotIn("j-0378", visible, "the pull request number is the name")
 
     def test_a_change_without_a_pull_request_shows_the_job_number(self) -> None:
         passed = job("j-0378", pass_at=now_iso(), published_at=now_iso())
