@@ -116,7 +116,7 @@ clowder inbox [--json]
 clowder report <id> [--verbose] [--json] [--open-decision TEXT] [--decide TEXT]
 clowder owner <id> --item TEXT [--detail TEXT|--detail-file PATH] | --clear
 clowder step abandon <id> --why TEXT
-clowder step report <id> --headline TEXT [--answer-file PATH] [--by NAME]
+clowder step report <id> --headline TEXT [--answer-file PATH] [--by NAME] [--no-review --reason TEXT]
 clowder queue add <repo> <brief...> --agent A|--role R --why TEXT [--shape ship|scout]
 clowder queue list
 clowder queue send <q-id> [--job ID]
@@ -159,9 +159,14 @@ Run `clowder`, or `py -3.15 -m clowder` from a checkout with nothing installed.
   for the next step. It refuses without a reason. It writes one audit line, like the state repair.
   Do not use `--force` for this; `--force` skips the branch and clean-tree checks with it.
 - **`step report <id> --headline TEXT`** is what the worker runs to close its own step: one
-  line, plus `--answer-file` when the answer is long. It is not your command and you do not need
-  it for the usual path - `inbox` closes a reported step from the session, and the read still
-  works afterwards - but a step that closes its own record is never one you must read to clear.
+  line, plus `--answer-file` when the answer is long. **A ship step hands over before it
+  reports**: the command refuses a ship step whose job has commits and no handover, and names
+  `job handover <job> --to <reviewer>`. CI proves the tests pass, not that the change does what
+  it claims. A change finished without a review is reported with `--no-review --reason TEXT`,
+  and the waiver is written to the audit line. A scout step, or a job with no commits, is not
+  asked. It is not your command and you do not need
+  it for the usual path - `inbox` closes a reported step from the session - and a ship step it
+  holds back, with commits and no handover, is refused in that same output with the reason.
 
 - **`agents`** is the live roster. Read it before every dispatch. Never carry a list of agent
   names, panes or bus addresses from earlier in the session.

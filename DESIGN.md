@@ -1343,6 +1343,44 @@ Seen 2026-11-27, both costing time and neither visible until it bit.
   session that cannot be read is reported as `unknown`, never as `none`, and a pane whose config
   no longer names a server it has is shown the same way in reverse.
 
+### 43. The review gate sits where the work finishes, and merge is the backstop
+
+Seen 2026-12-09: eight pull requests merged in one day with no reviewer. The rule was in the
+dispatching skill and the tool only supported it - `job pass` could bind to a branch tip - so
+nothing required a handover, and the pass alone was enough to merge. A rule that lives only in
+the skill is optional in practice, however plainly it is written.
+
+The gate is now where the work finishes, not only at the end:
+
+- **Where a step closes.** `clowder step report` refuses a `ship` step whose job has commits
+  of its own and no handover or pin, and names `clowder job handover <job> --to <reviewer>`. The
+  reviewer is whatever agent clowder resolves for that repo; when the repo has none, the refusal
+  says to run `clowder ensure <repo> --role verifier`. The reason it gives is the one that
+  matters: CI proves the tests pass, not that the change does what it claims. A worker that
+  finishes without a review reports with `--no-review --reason TEXT`, and the waiver goes into
+  the audit line - so a skipped review is a recorded fact, not an omission.
+- **At `inbox`, which closes a step too.** `clowder inbox` is how the front door clears a
+  reported step, and it does not go through `step report`, so a gate that lived only there was
+  optional in practice: a ship step with commits and no handover closed on an inbox run, and
+  the audit line said nothing about it. The same test now runs there. The step stays
+  `dispatched` and the refusal is printed under the inbox table, naming the step and the
+  command - a refusal in the output, not a crash, so the rest of the inbox still prints.
+- **At the merge.** `job merge` refuses when the job has no reviewed commit, unless `--force
+  --reason TEXT` is given, which audits the waiver. This is the backstop for the paths that do
+  not pass through a worker's report. The waiver names the commit the merge lands, read at
+  merge time from the pull request's head on origin - one `ls-remote`, so no fetch and no stale
+  remote-tracking ref behind it - with the local tip as the fallback and the audit line saying
+  which of the two it used. A local tip is labelled with the reason that made it the fallback:
+  origin could not be read, or origin was read and has no such branch yet - a branch never
+  published is not a remote that failed. `job.commit` is worse than either: it is set at open
+  to the worktree HEAD and moves only at publish, handover, pin or park, so on a
+  saved-but-never-published job it names the base. When neither origin nor the local branch
+  can be read, the merge is refused rather than recorded against a guess. Both refusals give
+  the same advice, including `clowder ensure` when no reviewer serves the repo.
+
+Neither gate fires for a scout (it changes nothing), for a step with no job, or for a job with
+no commits of its own: there is nothing a reviewer could look at.
+
 ## Prior art
 
 [Firstmate](https://github.com/kunchenguid/firstmate) is the clearest statement of the
