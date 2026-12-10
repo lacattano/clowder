@@ -3556,11 +3556,22 @@ def cmd_job_handover(args: argparse.Namespace) -> int:
     store.save()
 
     if args.json:
-        _emit_json({"job": job.to_dict(), "reviewer": reviewer.name, "commit": commit})
+        _emit_json(
+            {
+                "job": job.to_dict(),
+                "reviewer": reviewer.name,
+                "commit": commit,
+                "returned_to": base_ref,
+            }
+        )
         return 0
 
     print(f"{job.id} handed over: {job.branch} @ {commit[:7]}")
     print(f"{INDENT}{reviewer.name} checks it in {folder}")
+    print(
+        f"{INDENT}{job.agent}'s space is back at the base ({base_ref}); the work is held "
+        f"on {job.branch} @ {commit[:7]}, so nothing is lost"
+    )
     print(
         f"{INDENT}send the review step with: {PROGRAM} dispatch {reviewer.name} "
         f"{job.repo} --job {job.id}"
@@ -4362,8 +4373,38 @@ def _tools_cell(tools: toolset.PaneTools) -> str:
     return _clip(cell, 26)
 
 
+def _resting_space(store: StateStore, folder: str | None) -> Job | None:
+    """The open job whose branch a detached space is resting for, if any.
+
+    `job handover` and `job park` put a space back at the base while the job stays
+    open on its branch (d-0049). Read as a bare `detached @ <base>` that looks like
+    a folder someone lost, so the label has to say what it really is.
+    """
+    if not folder:
+        return None
+    where = normalise(folder)
+    return next(
+        (job for job in store.open_jobs() if job.branch and normalise(job.worktree) == where),
+        None,
+    )
+
+
+def _resting_label(job: Job) -> str:
+    """One line for a space that is resting, naming what holds the work."""
+    return f"resting at base, job {job.id} holds {job.branch}"
+
+
+def _copy_cell(copy: gitcmd.CopyState | None, resting: Job | None) -> str:
+    """The COPY cell: what the folder holds, or why a detached one is not lost."""
+    if copy is None:
+        return "-"
+    if resting is not None:
+        return _resting_label(resting)
+    return copy.label()
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
-    config, _ = _context(args)
+    config, store = _context(args)
     mux = Mux(config.mux_bin, config.mux_prompt_argv)
     agents = mux.list_agents()
     # The config is read once per pane folder: it is what a session started now would
@@ -4389,6 +4430,9 @@ def cmd_agents(args: argparse.Namespace) -> int:
         described: list[dict[str, object]] = []
         for agent in agents:
             copy = gitcmd.describe_copy(agent.cwd) if agent.cwd else None
+            resting = (
+                _resting_space(store, agent.cwd) if copy is not None and copy.detached else None
+            )
             tools = panes[agent.name]
             described.append(
                 {
@@ -4398,6 +4442,7 @@ def cmd_agents(args: argparse.Namespace) -> int:
                     "status": agent.status,
                     "session_file": agent.session_path,
                     "focused": agent.focused,
+                    "resting_job": resting.id if resting else None,
                     "copy": (
                         {
                             "branch": copy.branch,
@@ -4436,12 +4481,15 @@ def cmd_agents(args: argparse.Namespace) -> int:
     rows = [["NAME", "PANE", "STATUS", "COPY", "TOOLS", "FOLDER"]]
     for agent in agents:
         copy = gitcmd.describe_copy(agent.cwd) if agent.cwd else None
+        resting = (
+            _resting_space(store, agent.cwd) if copy is not None and copy.detached else None
+        )
         rows.append(
             [
                 agent.name,
                 agent.pane_id or "-",
                 agent.status or "-",
-                copy.label() if copy else "-",
+                _copy_cell(copy, resting),
                 _tools_cell(panes[agent.name]),
                 _clip(agent.cwd or "-", 40),
             ]
@@ -5085,9 +5133,14 @@ def cmd_checkouts(args: argparse.Namespace) -> int:
                 print(f"{PROGRAM}: warning: could not fetch {repo}: {exc}", file=sys.stderr)
         for worktree in gitcmd.list_worktrees(repo):
             branch = worktree.branch
+            resting = _resting_space(store, worktree.path) if not branch else None
             if worktree.detached or not branch:
                 behind = None
-                where = f"detached @ {(worktree.commit or '?')[:7]}"
+                where = (
+                    _resting_label(resting)
+                    if resting is not None
+                    else f"detached @ {(worktree.commit or '?')[:7]}"
+                )
             else:
                 behind = gitcmd.branch_behind(repo, branch)
                 if behind is None:
@@ -5104,6 +5157,7 @@ def cmd_checkouts(args: argparse.Namespace) -> int:
                     "branch": branch,
                     "state": where,
                     "behind": behind,
+                    "resting_job": resting.id if resting else None,
                 }
             )
 

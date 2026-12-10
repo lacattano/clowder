@@ -2921,8 +2921,8 @@ class CliTest(unittest.TestCase):
 
     def test_handover_releases_the_writers_space_and_keeps_the_job_open(self) -> None:
         job_id, maker_folder = self.open_a_job()
-        self.save_something(maker_folder)
-        code, _, err = self.cli(
+        commit = self.save_something(maker_folder)
+        code, out, err = self.cli(
             "job",
             "handover",
             job_id,
@@ -2933,6 +2933,12 @@ class CliTest(unittest.TestCase):
             env=self.state_env(),
         )
         self.assertEqual(code, 0, err)
+        # The space going back to the base is a real thing that happened, and it used
+        # to happen silently: the next `agents` read it as a detached folder (d-0049).
+        self.assertIn("space is back at the base", out)
+        self.assertIn("the work is held on task/refund", out)
+        self.assertIn(commit[:7], out)
+        self.assertIn("nothing is lost", out)
 
         job = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]
         self.assertEqual(job["status"], "open", "the job stays open for the pass")
@@ -2954,6 +2960,91 @@ class CliTest(unittest.TestCase):
         )
         self.assertEqual(code, 0, err)
         self.assertIn("open", out)
+
+    def test_a_space_put_back_to_the_base_says_which_job_holds_the_work(self) -> None:
+        # After a handover the writer's folder is detached at the base while the job is
+        # still open on its branch. `agents` and `checkouts` called that 'detached',
+        # which read as lost work and cost a writer a report and the owner a question.
+        job_id, maker_folder = self.open_a_job()
+        self.save_as_crew(maker_folder)
+        self.handover(job_id)
+        self.assertTrue(gitcmd.is_detached(maker_folder), "the space really is detached")
+        resting = f"resting at base, job {job_id} holds task/refund"
+
+        code, out, err = self.cli("agents", env=self.state_env())
+        self.assertEqual(code, 0, err)
+        self.assertIn(resting, out)
+        payload = json.loads(self.cli("agents", "--json", env=self.state_env())[1])
+        maker = next(one for one in payload["agents"] if one["name"] == "myrepo-maker")
+        self.assertEqual(maker["resting_job"], job_id)
+        self.assertTrue(maker["copy"]["detached"], "still a detached HEAD underneath")
+
+        code, out, err = self.cli("checkouts", "myrepo", env=self.state_env())
+        self.assertEqual(code, 0, err)
+        self.assertIn(resting, out)
+        payload = json.loads(self.cli("checkouts", "myrepo", "--json", env=self.state_env())[1])
+        spotted = next(one for one in payload["checkouts"] if one["resting_job"] == job_id)
+        self.assertEqual(spotted["state"], resting)
+
+    def test_a_space_is_only_resting_for_a_job_that_holds_a_branch(self) -> None:
+        # A free space with no open job keeps the plain wording: nothing is holding
+        # anything, and saying otherwise would be the same lie in the other direction.
+        self.two_agents()
+        code, out, _ = self.cli("agents", env=self.state_env())
+        self.assertEqual(code, 0)
+        self.assertIn("no branch", out)
+        self.assertNotIn("resting at base", out)
+        code, out, _ = self.cli("checkouts", "myrepo", env=self.state_env())
+        self.assertEqual(code, 0)
+        self.assertIn("detached @", out)
+
+    def test_a_dirty_tree_is_refused_when_a_job_opens(self) -> None:
+        # A job takes the space and puts a branch on it, so unsaved work would move
+        # with it. Handover refused this; opening must refuse it the same way, naming
+        # the files, because the message is the only thing that says what to save.
+        job_id, maker_folder = self.open_a_job()
+        self.assertEqual(self.cli("job", "close", job_id, env=self.state_env())[0], 0)
+        (Path(maker_folder) / "half-written.txt").write_text("x\n", encoding="utf-8")
+
+        code, _, err = self.cli(
+            "job",
+            "open",
+            "myrepo",
+            "--label",
+            "second",
+            "--role",
+            "maker",
+            "--name",
+            "myrepo-maker",
+            env=self.state_env(),
+        )
+        self.assertEqual(code, 2, err)
+        self.assertIn("not clean", err)
+        self.assertIn("half-written.txt", err)
+
+    def test_a_dirty_tree_is_refused_when_a_job_closes(self) -> None:
+        job_id, maker_folder = self.open_a_job()
+        self.save_as_crew(maker_folder)
+        (Path(maker_folder) / "half-written.txt").write_text("x\n", encoding="utf-8")
+        code, _, err = self.cli("job", "close", job_id, env=self.state_env())
+        self.assertEqual(code, 2, err)
+        self.assertIn("not clean", err)
+        self.assertIn("half-written.txt", err)
+
+    def test_a_dirty_tree_is_refused_when_a_job_parks(self) -> None:
+        job_id, maker_folder = self.open_a_job()
+        self.save_as_crew(maker_folder)
+        store = StateStore(self.state)
+        store.get_job(job_id).published_at = now_iso()
+        store.save()
+        (Path(maker_folder) / "half-written.txt").write_text("x\n", encoding="utf-8")
+
+        code, _, err = self.cli("job", "park", job_id, env=self.state_env())
+        self.assertEqual(code, 2, err)
+        self.assertIn("not clean", err)
+        self.assertIn("half-written.txt", err)
+        job = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][job_id]
+        self.assertIsNone(job["parked_at"], "a refused park changes nothing")
 
     def test_a_fix_step_puts_the_writers_space_back_on_the_branch(self) -> None:
         # `job handover` releases the writer's space to the base. A later fix step

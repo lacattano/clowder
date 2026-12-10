@@ -902,8 +902,10 @@ class MessageDisciplineTest(unittest.TestCase):
         # (job j-0274): which repo a verifier serves, and when not to offer one. It moved by
         # two for the close gate (job j-0363): the flag and the refusal it answers, and by
         # five for the review gate at the worker's report (job j-0372): the flag, the
-        # refusal, and who is asked.
-        self.assertLessEqual(len(read_skill().splitlines()), 600)
+        # refusal, and who is asked. It moved by two for the resting space (job j-0382):
+        # a released space is neither free nor in use, and the old two-way split is what
+        # made a detached folder read as lost work (d-0049).
+        self.assertLessEqual(len(read_skill().splitlines()), 602)
 
 
 class AsciiTest(unittest.TestCase):

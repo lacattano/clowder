@@ -212,7 +212,9 @@ An agent made by `ensure` gets a **space**: `<repo>/.worktrees/<agent>`. A space
 install and its caches, so it is reused instead of rebuilt. A space is either
 
 - **free** - clean, no branch name on it, sitting on the base branch, or
-- **in use** - on one job's branch.
+- **in use** - on one job's branch, or
+- **resting** - detached at the base while an open job still holds the branch. `agents` says
+  `resting at base, job j-XXXX holds <branch>`, so the folder is neither lost nor free.
 
 A **job** is a line of work: one branch on that space. The chain that runs research, a spec,
 the change, the tests, the eval and the commit is **one job**, not one per step, because every
