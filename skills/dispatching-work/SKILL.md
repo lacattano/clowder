@@ -215,7 +215,9 @@ An agent made by `ensure` gets a **space**: `<repo>/.worktrees/<agent>`. A space
 install and its caches, so it is reused instead of rebuilt. A space is either
 
 - **free** - clean, no branch name on it, sitting on the base branch, or
-- **in use** - on one job's branch.
+- **in use** - on one job's branch, or
+- **resting** - detached at the base while an open job still holds the branch. `agents` says
+  `resting at base, job j-XXXX holds <branch>`, so the folder is neither lost nor free.
 
 A **job** is a line of work: one branch on that space. The chain that runs research, a spec,
 the change, the tests, the eval and the commit is **one job**, not one per step, because every
@@ -229,10 +231,8 @@ clowder job close j-0001
 
 Always pass `--title` in his words: it is the name a landed change carries to him, not a label.
 
-- `job open` **refuses a dirty space**, and refuses to switch branches in the main checkout.
-  Both refusals protect the user's own work. Report the reason; do not work around it.
-- A free space has no branch on it, so nothing is handed back and no branch is held. Two spaces
-  can sit on the base at once.
+- `job open` **refuses a dirty space**, and refuses the main checkout. Both protect your own work.
+- A free space holds no branch, so nothing is handed back; two spaces can sit on the base at once.
 - **One open job per space.** Starting a second one needs the first closed.
 - **One open step per job.** Give each step to the job's own agent with `--job <id>`. The next
   step goes only once the previous one has reported. That is what stops an eval and a unit test

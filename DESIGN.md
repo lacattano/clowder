@@ -405,6 +405,15 @@ The space is a build cache, not the record. The record is the branch, the held r
 - `job publish` and `job merge` never tested `is_open`, so they still work from a released job.
   Publish reads the commit from the branch or the held ref, not the worktree HEAD, which now sits
   on the base.
+- **A space put back says so.** Seen 2026-12-10 (d-0049): `job handover` detached the writer's
+  folder to the base while the job stayed open, and nothing said so. `agents` printed a detached
+  folder beside an open job, which reads as lost work - it cost a writer a report and the owner a
+  question. `job handover` now prints one line naming the base and the branch that holds the
+  work, and `agents` and `checkouts` label that folder `resting at base, job j-XXXX holds
+  <branch>` instead of an orphan. A folder with no open job keeps the plain wording.
+- Every command that gives or takes a space - `job open`, `job handover`, `job close`, `job park`
+  - refuses a dirty folder the same way, naming the files. A branch switched under half-finished
+  work is how work is lost.
 
 ### 25. One reviewer space per repo, and the held queue on the board
 

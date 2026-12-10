@@ -904,7 +904,12 @@ class MessageDisciplineTest(unittest.TestCase):
         # five for the review gate at the worker's report (job j-0372): the flag, the
         # refusal, and who is asked. It moved by three for the owner's name rule
         # (job j-0379): the pull request number, the job number, and the task id when the
-        # task belongs to no job.
+        # task belongs to no job. It moved by two for the resting space (job j-0382): a
+        # released space is neither free nor in use, and the old two-way split is what made
+        # a detached folder read as lost work (d-0049). Two lines of the same file paid for it:
+        # the duplicated "do not work around it" on the dirty-space rule, and a two-line
+        # free-space bullet. So main's cap of 603 stands - a cap that only ever rises is not a
+        # cap.
         self.assertLessEqual(len(read_skill().splitlines()), 603)
 
 
