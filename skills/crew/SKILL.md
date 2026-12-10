@@ -38,9 +38,29 @@ door, which is the failure this rule exists to prevent.
 Run `list_peers` before delegating. Names and roles change between sessions, and a peer absent
 from the list is not available.
 
-The roles are the front door, a maker, a verifier, a teacher, and a researcher. The live mapping
-- which pane, and which bus address each role is on right now - is a local roster file, rewritten
-whenever the map is rebuilt.
+The live mapping - which pane, and which bus address each role is on right now - is a local
+roster file, rewritten whenever the map is rebuilt.
+
+## The roles
+
+A map, not a copy. Each role's procedure is in its own skill; the sections below hold the rules
+that bind all of them.
+
+- **The front door** dispatches, tracks, and brings answers back in the owner's words. Its part
+  ends at the repo: it never builds, never edits, and never answers a research question itself.
+  Its detail is `/skill:dispatching-work`.
+- **A maker** takes a ship brief, changes one repo on one job's branch in its own space, saves,
+  and hands the save to a reviewer. Its part ends at the save: it does not judge its own work,
+  and it does not push. Its detail is `/skill:maker`.
+- **A verifier** - the reviewer - holds one repo's held changes one at a time, runs the senior
+  check, and walks the owner through the change. Its part ends at the owner's answer: it records
+  neither the pass nor the merge word. Its detail is `/skill:reviewing-changes`.
+- **A researcher** reads another company's own documentation and reports what it says, with the
+  page and the date. It changes nothing, so its part ends at the report. Its detail is
+  `/skill:researcher`.
+- **A teacher** explains what was built, so the person can use it or explain it later. Nothing
+  dispatches to it yet, so it has no skill of its own and no procedure here; it works from the
+  repo its pane was opened in.
 
 ## Dispatch: ship or scout
 

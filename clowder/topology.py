@@ -32,6 +32,11 @@ VALID_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # The roles a crew uses. Only used to pick a default name.
 ROLES = ("maker", "verifier", "teacher", "researcher")
 
+# An older word for the same seat. The crew skill calls the reviewer the verifier,
+# and a hand-made crew often names its pane `-reviewer`; both words name the one
+# role, so the skill that holds its detail is found under either name.
+ROLE_ALIASES = {"reviewer": "verifier"}
+
 
 def sanitise(text: str, limit: int = MAX_NAME) -> str:
     """Turn a repo name into something the multiplexer will accept as a name."""
@@ -91,12 +96,13 @@ def workspace_for_repo(agents: list[AgentInfo], repo_path: str | Path) -> str | 
 def role_of(name: str) -> str | None:
     """Which role a name is playing, when the name says so.
 
-    `maker`, `tancat-verifier` and `myrepo-maker` all name a role. `odd-name` does
-    not, and a name that names no role can serve any request.
+    `maker`, `tancat-verifier` and `myrepo-maker` all name a role. An older word for
+    the same seat names it too: `clowder-reviewer` is the verifier. `odd-name` names
+    no role, and a name that names no role can serve any request.
     """
-    for role in ROLES:
+    for role in (*ROLES, *ROLE_ALIASES):
         if name == role or name.endswith(f"-{role}"):
-            return role
+            return ROLE_ALIASES.get(role, role)
     return None
 
 

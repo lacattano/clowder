@@ -1158,6 +1158,15 @@ restates no rule.
 check, and the four questions the walkthrough asks the owner. The reviewer reads it; the front
 door keeps only the pointer at it.
 
+`skills/maker/SKILL.md` is the maker's half of the same split: prove the checkout is the repo
+the brief named, one branch on one job's space, save before the step ends, `job handover`
+before the report, and the limits a maker does not cross. The crew skill carries a short map of
+all five roles - front door, maker, verifier, researcher, teacher - and each paragraph names the
+skill that holds that role's detail, so a cat can place the others without carrying their
+procedures. The teacher has no skill: nothing dispatches to it yet. The dispatch marker names
+the skill for the role the agent plays (`your role skill is /skill:maker`) and adds no line for
+a role with none, so a cat finds its own file without reading the map first.
+
 Two tests keep the prose honest. One fails when a CLI command is added and the skill is not
 updated. Another fails when the marker in the skill stops matching the marker in the code.
 Prose that drifts is worse than no prose.
