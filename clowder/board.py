@@ -234,6 +234,13 @@ details.more .full { margin-top: .25rem; }
 .pill.phase-post-launch { color: var(--muted); }
 """
 
+# The attribute an owner row is keyed by, and the sessionStorage key its open state is
+# kept under. The script and the markup must name the same two strings - a rename on one
+# side alone is a silent loss of the open state - so they live here and the page test
+# holds the script to them.
+OWNER_ROW_ATTR = "data-owner-row"
+OWNER_OPEN_KEY = "clowder-open-owner-rows"
+
 # Client-side filtering over the data already on the page: no server, no store, no query
 # engine. Each filter reads `data-<name>` off a row, using the column names in
 # FILTERABLE_FIELDS; an age is computed from the row's `created` timestamp rather than
@@ -252,6 +259,33 @@ FILTER_SCRIPT = """
   window.addEventListener('pagehide', function () {
     try { window.sessionStorage.setItem(place, String(window.scrollY)); } catch (err) {}
   });
+
+  // An owner row he opened stays open across the reload (d-0236). The file is rewritten
+  // by every state change and the browser re-reads it, which used to close the detail
+  // while he was reading it. Each row is remembered by its own key - the change's name
+  // and the row's kind - never by its place in the list: the list renumbers, and a row
+  // can leave it, so a position would open whatever came next.
+  var ownerRowsPlace = 'clowder-open-owner-rows';
+  var openOwnerRows = {};
+  try {
+    var remembered = JSON.parse(window.sessionStorage.getItem(ownerRowsPlace) || '[]');
+    for (var r = 0; r < remembered.length; r++) { openOwnerRows[remembered[r]] = true; }
+  } catch (err) { openOwnerRows = {}; }
+  function rememberOwnerRows() {
+    try {
+      window.sessionStorage.setItem(ownerRowsPlace, JSON.stringify(Object.keys(openOwnerRows)));
+    } catch (err) {}
+  }
+  var ownerDetails = document.querySelectorAll('details[data-owner-row]');
+  for (var o = 0; o < ownerDetails.length; o++) {
+    var row = ownerDetails[o];
+    if (openOwnerRows[row.getAttribute('data-owner-row')]) { row.open = true; }
+    row.addEventListener('toggle', function () {
+      var key = this.getAttribute('data-owner-row');
+      if (this.open) { openOwnerRows[key] = true; } else { delete openOwnerRows[key]; }
+      rememberOwnerRows();
+    });
+  }
 
   // A page older than a few minutes says so, and says why: the record has not changed
   // since it was written. A page that is stale in silence is the thing he complained
@@ -731,6 +765,20 @@ def front_door_label(data: BoardData) -> str:
     return data.front_door_name or "the front door"
 
 
+def _owner_row_key(item: owner_mod.Waiting) -> str:
+    """What an opened owner row is remembered by, across a reload (d-0236).
+
+    The row's own record and its kind: the task id for a decision, the job id for a
+    change row, with the kind keeping an owner item apart from a merge line on one
+    change. Never the name he replies with, and never the row's place in the list: a
+    name moves when a decision on the same change clears and the survivor takes it over,
+    which would hand one record's open state to another (the review of j-0383 built
+    exactly that). The id does not move, and it does not change when a job gains its pull
+    request number, so an opened row stays open through a rename.
+    """
+    return f"{item.kind}:{item.id}"
+
+
 def waiting_on_you(data: BoardData) -> list[str]:
     """Only what the owner must do, from the one list both views render.
 
@@ -758,8 +806,11 @@ def waiting_on_you(data: BoardData) -> list[str]:
         # word that answers it, then how long it waited. The body he was shown before -
         # the options and what each costs - is folded behind a click, never printed on
         # the page by default.
+        # The row's key is what the page remembers an opened detail by across a reload:
+        # the change's own name and the row's kind, never its place in the list.
         detail = (
-            f"<details class='more'><summary>the detail</summary>"
+            f"<details class='more' {OWNER_ROW_ATTR}=\"{_e(_owner_row_key(item))}\">"
+            f"<summary>the detail</summary>"
             f"<div class='owner-detail'>{_e(item.detail)}</div></details>"
             if item.detail
             else ""
