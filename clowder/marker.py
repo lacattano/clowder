@@ -12,8 +12,9 @@ rules in a tool cannot be.
     <the brief, unchanged>
 
 It carries the four things a worker needs before it starts: that this is a job,
-which job it is, which repo it belongs to, and who sent it. The tool then tells
-the worker to send its report over the agent bus when the step is done, resolved
+which job it is, which repo it belongs to, and who sent it. The tool then names
+the role skill the worker should load, when its role has one, and tells the worker
+to send its report over the agent bus when the step is done, resolved
 by name in the worker's own peer list. The answer still stays in the worker's
 session, so `clowder inbox` can find it if the send does not arrive.
 """
@@ -46,8 +47,32 @@ def marker_line(task_id: str, shape: str, repo: str, sender: str) -> str:
     return "[" + " | ".join(parts) + "]"
 
 
-def apply_marker(brief: str, task_id: str, shape: str, repo: str, sender: str) -> str:
+# Which skill holds each role's procedure. `verifier` is the role name the roster
+# and the CLI use; its skill is `reviewing-changes`. A role with no entry - today
+# the teacher - gets no line, because nothing dispatches to it and there is no
+# procedure to load.
+ROLE_SKILLS = {
+    "maker": "maker",
+    "verifier": "reviewing-changes",
+    "researcher": "researcher",
+}
+
+
+def role_skill_line(role: str | None) -> str:
+    """The one line naming the role skill, or "" when the role has none."""
+    skill = ROLE_SKILLS.get(role or "")
+    return f"your role skill is /skill:{skill}\n" if skill else ""
+
+
+def apply_marker(
+    brief: str,
+    task_id: str,
+    shape: str,
+    repo: str,
+    sender: str,
+    role: str | None = None,
+) -> str:
     """The exact text handed to the multiplexer."""
     header = marker_line(task_id, shape, repo, sender)
     instruction = REPORT_INSTRUCTION.format(sender=sender, task_id=task_id)
-    return f"{header}\n{instruction}\n{brief}"
+    return f"{header}\n{role_skill_line(role)}{instruction}\n{brief}"

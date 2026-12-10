@@ -75,6 +75,7 @@ from .topology import (
     match_agent,
     normalise,
     requested_name,
+    role_of,
     sanitise,
 )
 
@@ -1193,8 +1194,10 @@ def _dispatch(args: argparse.Namespace, config: Config, store: StateStore) -> in
     task.sender = sender if use_marker else None
 
     def composed(task_id: str) -> str:
-        return (
-            apply_marker(brief, task_id, args.shape, args.repo, sender) if use_marker else brief
+        if not use_marker:
+            return brief
+        return apply_marker(
+            brief, task_id, args.shape, args.repo, sender, role=role_of(args.agent)
         )
 
     if args.dry_run:
