@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from clowder.marker import DEFAULT_SENDER, apply_marker, marker_line
+from clowder.marker import DEFAULT_SENDER, REPORT_INSTRUCTION, apply_marker, marker_line
 
 
 class MarkerLineTest(unittest.TestCase):
@@ -72,6 +72,40 @@ class ApplyMarkerTest(unittest.TestCase):
         text = apply_marker(odd, "t-0001", "ship", "r", "topcat")
         self.assertTrue(text.startswith("[clowder job t-0001 |"))
         self.assertTrue(text.endswith(odd), "the odd brief is still handed over intact")
+
+
+class RoleSkillLineTest(unittest.TestCase):
+    """The marker names the worker's own skill, so a cat need not see the map."""
+
+    def text(self, role: str | None) -> str:
+        return apply_marker("do the thing", "t-0001", "ship", "r", "topcat", role=role)
+
+    def test_a_maker_is_told_the_maker_skill(self) -> None:
+        self.assertIn("your role skill is /skill:maker", self.text("maker"))
+
+    def test_a_researcher_is_told_the_researcher_skill(self) -> None:
+        self.assertIn("your role skill is /skill:researcher", self.text("researcher"))
+
+    def test_a_verifier_is_told_the_reviewing_changes_skill(self) -> None:
+        # The role is `verifier`; the skill that holds its detail is named for the
+        # job it does, and the old `reviewer` name is only a redirect.
+        self.assertIn("your role skill is /skill:reviewing-changes", self.text("verifier"))
+
+    def test_a_role_with_no_skill_adds_no_line(self) -> None:
+        # The teacher: nothing dispatches to it yet, so there is no procedure to
+        # load and no line to add.
+        self.assertNotIn("/skill:", self.text("teacher"))
+        self.assertEqual(self.text("teacher"), self.text(None))
+
+    def test_the_role_line_leaves_the_existing_marker_unchanged(self) -> None:
+        plain = self.text(None)
+        with_role = self.text("maker")
+        line = "your role skill is /skill:maker\n"
+        self.assertEqual(with_role.replace(line, "", 1), plain)
+        self.assertIn(REPORT_INSTRUCTION.format(sender="topcat", task_id="t-0001"), with_role)
+        self.assertEqual(
+            with_role.splitlines()[0], marker_line("t-0001", "ship", "r", "topcat")
+        )
 
 
 if __name__ == "__main__":

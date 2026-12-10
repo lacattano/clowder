@@ -16,6 +16,7 @@ from clowder.topology import (
     ensure_agent,
     inside,
     match_agent,
+    role_of,
     sanitise,
     workspace_for_repo,
     write_remote_pi_config,
@@ -189,6 +190,25 @@ class InsideTest(unittest.TestCase):
 
     def test_an_empty_agent_directory_is_not_inside(self) -> None:
         self.assertFalse(inside("", "C:/code/myrepo"))
+
+
+class RoleOfTest(unittest.TestCase):
+    def test_a_role_word_names_the_role(self) -> None:
+        self.assertEqual(role_of("maker"), "maker")
+        self.assertEqual(role_of("clowder-maker"), "maker")
+        self.assertEqual(role_of("tancat-verifier"), "verifier")
+        self.assertEqual(role_of("researcher"), "researcher")
+
+    def test_the_older_word_for_the_reviewer_names_the_verifier(self) -> None:
+        # The crew skill calls the reviewer the verifier, and a hand-made crew often
+        # names its pane `-reviewer`. Both words reach the one role, so a dispatch
+        # to either names the skill that holds it (job t-1690).
+        self.assertEqual(role_of("reviewer"), "verifier")
+        self.assertEqual(role_of("clowder-reviewer"), "verifier")
+
+    def test_a_name_that_names_no_role_says_so(self) -> None:
+        self.assertIsNone(role_of("clowder"))
+        self.assertIsNone(role_of("topcat"))
 
 
 class MatchAgentTest(unittest.TestCase):

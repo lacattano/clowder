@@ -8,17 +8,20 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 from clowder.board import CHANGED_HEADING
 from clowder.cli import build_parser
-from clowder.marker import marker_line
+from clowder.marker import ROLE_SKILLS, marker_line
 
 REPO = Path(__file__).resolve().parent.parent
 SKILL = REPO / "skills" / "dispatching-work" / "SKILL.md"
 REVIEWING = REPO / "skills" / "reviewing-changes" / "SKILL.md"
 RESEARCHER = REPO / "skills" / "researcher" / "SKILL.md"
+MAKER = REPO / "skills" / "maker" / "SKILL.md"
 CREW = REPO / "skills" / "crew" / "SKILL.md"
 NAME_RULE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
@@ -177,7 +180,7 @@ class SkillTest(unittest.TestCase):
         # The generic rules ship as a skill. A shipped skill must never point at a
         # local file: on a fresh install there is no such file, so the pointer
         # points at nothing. This replaces the test that locked that pointer in.
-        for path in (SKILL, REVIEWING, RESEARCHER):
+        for path in (SKILL, REVIEWING, RESEARCHER, MAKER):
             text = " ".join(path.read_text(encoding="utf-8").split())
             self.assertIn(
                 "/skill:crew", text, f"{path.parent.name} does not name the crew skill"
@@ -323,6 +326,106 @@ class SkillTest(unittest.TestCase):
             if "llms.txt" in path.read_text(encoding="utf-8")
         ]
         self.assertEqual(carriers, ["researcher"], "the procedure lives in one skill")
+
+    def test_the_crew_skill_maps_every_role_to_the_skill_that_holds_it(self) -> None:
+        # A cat sees only one line of each skill until something tells it to load
+        # the body. The map says which skill holds each role's detail, and the file
+        # it names must exist with that frontmatter name (job t-1690).
+        crew = CREW.read_text(encoding="utf-8")
+        start = crew.index("## The roles")
+        end = crew.index("## Dispatch: ship or scout")
+        section = crew[start:end]
+        low = section.lower()
+        for role in ("front door", "maker", "verifier", "researcher", "teacher"):
+            self.assertIn(role, low, f"the map does not name the {role}")
+        # The teacher is the one role with no skill, and the map says so rather
+        # than leaving a reader to guess.
+        self.assertIn("no skill", low, "the teacher's missing skill is not said plainly")
+        self.assertNotIn("teacher", ROLE_SKILLS, "nothing dispatches to the teacher yet")
+        for role, skill in ROLE_SKILLS.items():
+            self.assertIn(role, low, f"the map does not name the {role}")
+            self.assertIn(f"/skill:{skill}", section, f"the {role}'s skill is not named")
+            path = REPO / "skills" / skill / "SKILL.md"
+            self.assertTrue(path.is_file(), f"the {role} maps to a skill that is not shipped")
+            fields = frontmatter(path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                fields.get("name"), skill, f"the {skill} skill's name is its folder"
+            )
+
+    def test_the_map_names_the_roles_and_points_instead_of_repeating_rules(self) -> None:
+        # The review of task/role-skills found the map repeating two sentences of the
+        # crew skill, nearly word for word: the front door's job, and the reviewer's
+        # refusal to record the pass or the merge word. A map that repeats a rule is
+        # the newest place it drifts, so each paragraph names the role and points at
+        # the section that holds its rules (job t-1700).
+        crew = CREW.read_text(encoding="utf-8")
+        section = crew[crew.index("## The roles") : crew.index("## Dispatch: ship or scout")]
+        text = " ".join(section.split())
+        self.assertIn('Its job is in "The model" above', text, "the front door points nowhere")
+        self.assertIn('"The reviewer" below holds the rules for the seat', text)
+        for copied in (
+            "brings answers back",
+            "never builds",
+            "records neither the pass nor the merge word",
+            "runs the senior check",
+        ):
+            self.assertNotIn(copied, text, f"the map restates a rule: {copied}")
+        # One home for each, and it is still there.
+        self.assertEqual(text.count("brings answers back"), 0)
+        self.assertIn("brings answers back", crew, "the front door's job lost its home")
+        self.assertIn("It never records the pass or the merge word.", crew)
+
+    def test_the_maker_skill_does_not_restate_the_rules_it_points_at(self) -> None:
+        # The conflict rule belongs to the crew skill; the maker says only what it
+        # does about a conflict. The pass and merge word belong to the gate. A copy
+        # here disagrees with the original the moment either is edited (job t-1700).
+        text = " ".join(MAKER.read_text(encoding="utf-8").split())
+        self.assertNotIn("take one side", text, "the conflict rule is restated")
+        self.assertNotIn("half-merged", text, "the conflict rule is restated")
+        self.assertIn('"Branches are append-only"', text, "the conflict rule is not pointed at")
+        self.assertNotIn("refuse a worker's name", text, "the refusal is restated")
+        self.assertIn("the owner gate in `/skill:crew`", text, "the gate is not pointed at")
+        # What a maker does about a conflict is its own sentence, not the rule.
+        self.assertIn("A conflict is yours to settle on your branch", text)
+
+    def test_the_restatement_scan_finds_no_rule_doubled_in_one_file(self) -> None:
+        # The scan the review used, kept runnable: a paragraph read whole, so a hard
+        # wrap cannot hide a copy, and runs of eight words compared across the
+        # shipped skills and inside each one (job t-1700).
+        result = subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "restatement_scan.py")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("twice in one file:", result.stdout)
+        self.assertNotIn("  crew:", result.stdout, "a rule is doubled inside the crew skill")
+        self.assertNotIn("  maker:", result.stdout, "a rule is doubled inside the maker skill")
+
+    def test_the_maker_skill_holds_the_ship_procedure(self) -> None:
+        maker = MAKER.read_text(encoding="utf-8")
+        fields = frontmatter(maker)
+        self.assertEqual(fields.get("name"), MAKER.parent.name, "the name is its folder")
+        self.assertIn("Use when", fields.get("description", ""), "say when to reach for it")
+        text = " ".join(maker.split())
+        for step in (
+            "pwd -P",
+            "git rev-parse --show-toplevel",
+            "One branch, one job, one space",
+            "a reviewer is given the save",
+            "clowder job handover",
+            "For the owner:",
+            "exactly two sentences",
+        ):
+            self.assertIn(step, text, f"a ship step is missing: {step}")
+        for refusal in (
+            "Record the owner's pass, verdict or merge word",
+            "Dispatch.",
+            "Take work from another pane",
+            "Start a costly run without an explicit go-ahead",
+        ):
+            self.assertIn(refusal, text, f"the maker's limit is missing: {refusal}")
 
     def test_the_crew_skill_carries_the_bus_mechanics(self) -> None:
         # The dispatched marker is short and points at the crew skill, so the

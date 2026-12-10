@@ -513,6 +513,51 @@ class CliTest(unittest.TestCase):
         self.assertIn("clowder job t-0001", out)
         self.assertFalse(self.state.exists())
 
+    def test_the_dispatch_marker_names_the_agent_s_role_skill(self) -> None:
+        # The tool knows which agent it is sending to, so the worker is told which
+        # skill holds its own role's detail (job t-1690).
+        code, out, _ = self.cli(
+            "dispatch",
+            "maker",
+            "myrepo",
+            "ship: do it",
+            "--worktree",
+            str(self.repo_path),
+            "--dry-run",
+            env=self.fake_env(),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("your role skill is /skill:maker", out)
+
+    def test_the_dispatch_marker_names_the_researcher_s_skill(self) -> None:
+        code, out, _ = self.cli(
+            "dispatch",
+            "researcher",
+            "myrepo",
+            "scout: read the docs",
+            "--shape",
+            "scout",
+            "--dry-run",
+            env=self.fake_env(CLOWDER_FAKE_AGENT="researcher"),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("your role skill is /skill:researcher", out)
+
+    def test_a_role_with_no_skill_gets_no_role_line(self) -> None:
+        code, out, _ = self.cli(
+            "dispatch",
+            "teacher",
+            "myrepo",
+            "scout: do it",
+            "--shape",
+            "scout",
+            "--dry-run",
+            env=self.fake_env(CLOWDER_FAKE_AGENT="teacher"),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("clowder job t-0001", out)
+        self.assertNotIn("/skill:", out)
+
     def test_a_rejected_prompt_is_recorded_as_failed(self) -> None:
         code, _, err = self.cli(
             "dispatch",
