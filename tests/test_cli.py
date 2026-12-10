@@ -6856,6 +6856,85 @@ class CliTest(unittest.TestCase):
         line = next(one for one in lines if one["action"] == "merge-review-waived")
         self.assertEqual(line["commit"], tip, "the commit the merge lands")
         self.assertEqual(line["commit"], gitcmd.commit_of(folder, "task/refund"))
+        # No origin in this fixture, so the local tip is the fallback and the audit
+        # line has to say that it was.
+        self.assertIn("origin could not be read", line["commit_from"])
+
+    def test_a_waived_merge_names_the_commit_origin_will_land(self) -> None:
+        # `gh pr merge` lands the pull request's head on origin, not the local tip. With
+        # no fetch since the branch moved there, the local refs are behind: naming them
+        # would record a commit the merge never lands, the same lie this job removes.
+        origin = self.add_origin_at_head()
+        job_id, folder = self.open_a_job()
+        local = self.save_as_crew(folder)
+        self.owner_pass(job_id)
+        self.merge_word(job_id)
+        gitcmd.run_git(folder, "push", "-u", "origin", "task/refund")
+        # The pull request's branch moves on origin after that last local push, so the
+        # local remote-tracking ref now names a commit origin has moved past.
+        other = self.root / "pr-head"
+        gitcmd.run_git(self.root, "clone", str(origin), str(other))
+        gitcmd.run_git(other, "config", "user.email", "test@example.com")
+        gitcmd.run_git(other, "config", "user.name", "Test")
+        gitcmd.run_git(other, "checkout", "task/refund")
+        (other / "pr.txt").write_text("x\n", encoding="utf-8")
+        gitcmd.run_git(other, "add", "pr.txt")
+        gitcmd.run_git(other, "commit", "-m", "moved on origin")
+        gitcmd.run_git(other, "push", "origin", "task/refund")
+        landed = gitcmd.commit_of(other, "HEAD")
+        self.assertEqual(gitcmd.commit_of(folder, "origin/task/refund"), local, "the stale ref")
+
+        with mock.patch.object(cli, "_merge_pull_request") as merge:
+            code, _, err = self.cli(
+                "job",
+                "merge",
+                job_id,
+                "--pr",
+                "9",
+                "--force",
+                "--reason",
+                "no reviewer for the fixture",
+                env=self.state_env(),
+            )
+        self.assertEqual(code, 0, err)
+        merge.assert_called_once()
+        lines = [
+            json.loads(one)
+            for one in (self.root / "state.json.audit").read_text(encoding="utf-8").splitlines()
+        ]
+        line = next(one for one in lines if one["action"] == "merge-review-waived")
+        self.assertEqual(line["commit"], landed, "the commit the merge lands")
+        self.assertEqual(line["commit_from"], "origin/task/refund")
+
+    def test_a_waived_merge_with_no_readable_branch_is_refused(self) -> None:
+        # Nothing can name the commit the waiver would be for, so the merge is refused
+        # rather than recorded against a guess. The refusal comes before the attempt is
+        # written, so the record does not show a merge that never ran.
+        self.write_job(
+            "j-0001",
+            branch="task/gone",
+            pass_at="2026-10-01T00:00:00Z",
+            merge_word_at="2026-10-01T00:00:00Z",
+        )
+        with mock.patch.object(cli, "_merge_pull_request") as merge:
+            code, _, err = self.cli(
+                "job",
+                "merge",
+                "j-0001",
+                "--pr",
+                "9",
+                "--force",
+                "--reason",
+                "no reviewer for the fixture",
+                env=self.state_env(),
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("cannot be read on origin or locally", err)
+        self.assertIn("Nothing was merged", err)
+        merge.assert_not_called()
+        stored = json.loads(self.state.read_text(encoding="utf-8"))["jobs"]["j-0001"]
+        self.assertIsNone(stored["pr"], "no attempt was recorded")
+        self.assertIsNone(stored["merge_failed_at"], "nothing failed, because nothing ran")
 
     def test_a_step_report_without_the_owner_line_is_refused(self) -> None:
         job_id, _ = self.open_a_job()

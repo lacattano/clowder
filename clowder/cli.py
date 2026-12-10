@@ -2378,6 +2378,28 @@ def _branch_tip(job: Job) -> str | None:
     )
 
 
+def _waived_commit(job: Job) -> tuple[str, str] | None:
+    """The commit a merge without a review lands, and where that was read from.
+
+    `gh pr merge` lands the pull request's head on origin, so the local tip is not the
+    answer: the branch can have moved on origin since the last fetch, and an audit line
+    naming a commit the merge never lands is the same class of lie the waiver exists to
+    avoid. `ls-remote` asks origin directly - one call, no fetch, and no stale
+    remote-tracking ref behind it. When origin cannot be read the local tip is used, and
+    the second value says so, because the audit line has to carry that.
+    """
+    try:
+        head = gitcmd.remote_branch_commit(job.repo_path, job.branch)
+    except GitError:
+        head = None
+    if head:
+        return head, f"origin/{job.branch}"
+    tip = _branch_tip(job)
+    if tip:
+        return tip, f"{job.branch} locally, origin could not be read"
+    return None
+
+
 def _handover_advice(config: Config, job: Job) -> tuple[str, str]:
     """Who reviews this repo, said the same way at both gates.
 
@@ -3904,16 +3926,19 @@ def cmd_job_merge(args: argparse.Namespace) -> int:
                 "--force without a reviewed commit needs --reason TEXT: the audit line "
                 f"must say why {job.id} is merging unreviewed"
             )
-        # The commit the waiver is for is the one the merge lands, so read the branch
-        # now. `job.commit` is set at open to the worktree HEAD and moves only at
-        # publish, handover, pin or park, so on a saved-but-never-published job it
-        # still names the base: the audit line recorded the wrong commit.
-        waived_at = _branch_tip(job)
-        if waived_at is None:
+        # The commit the waiver is for is the one the merge lands, and that is the head
+        # the pull request carries on origin - not the local tip, which can be behind it
+        # with no fetch. `job.commit` is worse still: it is set at open to the worktree
+        # HEAD and moves only at publish, handover, pin or park, so on a
+        # saved-but-never-published job it still names the base.
+        waived = _waived_commit(job)
+        if waived is None:
             raise StateError(
-                f"{job.id} has no reviewed commit and {job.branch} cannot be read now, "
-                "so the commit the waiver is for cannot be named. Nothing was merged."
+                f"{job.id} has no reviewed commit and {job.branch} cannot be read on "
+                "origin or locally, so the commit the waiver is for cannot be named. "
+                "Nothing was merged."
             )
+        waived_at, waived_from = waived
         audit.append_audit(
             store.path,
             {
@@ -3922,6 +3947,7 @@ def cmd_job_merge(args: argparse.Namespace) -> int:
                 "job": job.id,
                 "pr": args.pr,
                 "commit": waived_at,
+                "commit_from": waived_from,
                 "reason": reason,
             },
         )

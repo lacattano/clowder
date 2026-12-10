@@ -1354,11 +1354,14 @@ The gate is now where the work finishes, not only at the end:
   command - a refusal in the output, not a crash, so the rest of the inbox still prints.
 - **At the merge.** `job merge` refuses when the job has no reviewed commit, unless `--force
   --reason TEXT` is given, which audits the waiver. This is the backstop for the paths that do
-  not pass through a worker's report. The waiver names the commit the merge lands, read from
-  the branch at merge time: `job.commit` is set at open to the worktree HEAD and moves only at
-  publish, handover, pin or park, so on a saved-but-never-published job it still named the base
-  commit. Both refusals give the same advice, including `clowder ensure` when no reviewer serves
-  the repo.
+  not pass through a worker's report. The waiver names the commit the merge lands, read at
+  merge time from the pull request's head on origin - one `ls-remote`, so no fetch and no stale
+  remote-tracking ref behind it - with the local tip as the fallback and the audit line saying
+  which of the two it used. `job.commit` is worse than either: it is set at open to the
+  worktree HEAD and moves only at publish, handover, pin or park, so on a
+  saved-but-never-published job it names the base. When neither origin nor the local branch
+  can be read, the merge is refused rather than recorded against a guess. Both refusals give
+  the same advice, including `clowder ensure` when no reviewer serves the repo.
 
 Neither gate fires for a scout (it changes nothing), for a step with no job, or for a job with
 no commits of its own: there is nothing a reviewer could look at.
