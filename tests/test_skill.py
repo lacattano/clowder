@@ -900,8 +900,10 @@ class MessageDisciplineTest(unittest.TestCase):
         # that had become false. The number is a cap, not a target; a later section that earns a
         # line moves this number in the same commit. It moved by two for the verifier's scope
         # (job j-0274): which repo a verifier serves, and when not to offer one. It moved by
-        # two for the close gate (job j-0363): the flag and the refusal it answers.
-        self.assertLessEqual(len(read_skill().splitlines()), 595)
+        # two for the close gate (job j-0363): the flag and the refusal it answers. It moved
+        # by three for the owner's name rule (job j-0379): the pull request number, the job
+        # number, and the task id when the task belongs to no job.
+        self.assertLessEqual(len(read_skill().splitlines()), 598)
 
 
 class AsciiTest(unittest.TestCase):

@@ -5780,6 +5780,7 @@ def cmd_start(args: argparse.Namespace) -> int:
                 "waiting": [
                     {
                         "kind": item.kind,
+                        "name": item.name,
                         "heading": item.heading,
                         "action": item.action,
                         "waited": item.waited,
@@ -5815,10 +5816,12 @@ def cmd_start(args: argparse.Namespace) -> int:
             print(f"{INDENT}write the next one with: {PROGRAM} handover write")
 
     print(f"\nwaiting on you: {len(his)}")
-    for number, item in enumerate(his, start=1):
+    for item in his:
+        # The change's own name first, so a line he read yesterday is still the same
+        # line today: the page's numbers used to move under him.
         print(
-            f"{INDENT}{number}. {_clip(item.heading, 80)} - "
-            f"{owner_mod.answered_by(item, number)}; waited {item.waited}"
+            f"{INDENT}{item.name} - {_clip(item.heading, 80)} - "
+            f"{item.action}; waited {item.waited}"
         )
     if not his:
         print(f"{INDENT}(nothing recorded)")

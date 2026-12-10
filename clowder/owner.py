@@ -44,9 +44,12 @@ MERGE = "merge"
 WALKTHROUGH = "walkthrough"
 
 # The word that answers each kind, in his terms. The front door reads this list, so the
-# action has to stand alone without the crew's vocabulary.
+# action has to stand alone without the crew's vocabulary. A decision used to be answered
+# "type 1", by its place in the list; that number moves whenever an item clears, so on
+# 2026-12-10 he answered one after it had come to mean a different change. Each line now
+# carries the change's own name (see `change_name`), and that is what he replies with.
 ACTIONS = {
-    DECISION: "type the number",
+    DECISION: "reply with your answer",
     MERGE: "reply merge",
     WALKTHROUGH: "reply pass, or what to change",
 }
@@ -115,23 +118,26 @@ def _change_body(job: Job, kind: str, *, stale: str | None = None) -> str:
     return summary + "\n" + CONSEQUENCE[kind]
 
 
-def answered_by(item: Waiting, number: int) -> str:
-    """The exact words that answer one line.
+def change_name(job: Job) -> str:
+    """The change's own name, the one he replies with.
 
-    A recorded question is answered by its number on the page ("type 1"); the other
-    kinds by their word. Views number their lines, so they call this; nothing else
-    should print `item.action` for a decision.
+    Its pull request number once one is recorded, otherwise its job number. Both are
+    stable for the life of the change; the page's line numbers are not, and that is
+    what cost a wrong exchange on 2026-12-10.
     """
-    if item.kind == DECISION:
-        return f"type {number}"
-    return item.action
+    return f"PR {job.pr}" if job.pr else job.id
 
 
 @dataclass(frozen=True)
 class Waiting:
-    """One thing in his queue. `heading` is the thing, in his words."""
+    """One thing in his queue.
+
+    `name` is what he replies with - the change's PR or job number, or the task id when
+    the task belongs to no job. `heading` is the thing, in his words.
+    """
 
     kind: str
+    name: str
     heading: str
     note: str
     action: str
@@ -208,6 +214,12 @@ def waiting_on_owner(
     job_list = list(jobs)
     open_on_job = _open_steps(task_list)
     unconfirmed = set(review_unconfirmed)
+    jobs_by_id = {job.id: job for job in job_list}
+
+    def belongs_to(task: Task) -> str:
+        """The change a recorded decision sits on, or the task itself when it has none."""
+        job = jobs_by_id.get(task.job or "")
+        return change_name(job) if job is not None else task.id
 
     his: list[Waiting] = []
     named_by_item: set[str] = set()
@@ -224,6 +236,7 @@ def waiting_on_owner(
             his.append(
                 Waiting(
                     kind=DECISION,
+                    name=belongs_to(task),
                     heading=" ".join(task.owner_item.split()),
                     note="your move",
                     action=ACTIONS[DECISION],
@@ -236,6 +249,7 @@ def waiting_on_owner(
             his.append(
                 Waiting(
                     kind=DECISION,
+                    name=belongs_to(task),
                     heading=" ".join(task.open_decision.split()),
                     note=(
                         f"decision, asked by {task.agent} about "
@@ -268,6 +282,7 @@ def waiting_on_owner(
                 his.append(
                     Waiting(
                         kind=MERGE,
+                        name=change_name(job),
                         heading=job.name_in_words,
                         note=f"passed{reviewed}; the front door merges it once you give "
                         "your word",
@@ -326,6 +341,7 @@ def waiting_on_owner(
                 his.append(
                     Waiting(
                         kind=WALKTHROUGH,
+                        name=change_name(job),
                         heading=job.name_in_words,
                         note=note,
                         action=ACTIONS[WALKTHROUGH],
