@@ -29,7 +29,7 @@ count is the same either way - only a note differs.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .state import CHANGES_REQUESTED, PASSED, Job, Task
 from .timeutil import elapsed_seconds, human_age
@@ -44,9 +44,12 @@ MERGE = "merge"
 WALKTHROUGH = "walkthrough"
 
 # The word that answers each kind, in his terms. The front door reads this list, so the
-# action has to stand alone without the crew's vocabulary.
+# action has to stand alone without the crew's vocabulary. A decision used to be answered
+# "type 1", by its place in the list; that number moves whenever an item clears, so on
+# 2026-12-10 he answered one after it had come to mean a different change. Each line now
+# carries the change's own name (see `change_name`), and that is what he replies with.
 ACTIONS = {
-    DECISION: "type the number",
+    DECISION: "reply with your answer",
     MERGE: "reply merge",
     WALKTHROUGH: "reply pass, or what to change",
 }
@@ -115,28 +118,34 @@ def _change_body(job: Job, kind: str, *, stale: str | None = None) -> str:
     return summary + "\n" + CONSEQUENCE[kind]
 
 
-def answered_by(item: Waiting, number: int) -> str:
-    """The exact words that answer one line.
+def change_name(job: Job) -> str:
+    """The change's own name, the one he replies with.
 
-    A recorded question is answered by its number on the page ("type 1"); the other
-    kinds by their word. Views number their lines, so they call this; nothing else
-    should print `item.action` for a decision.
+    Its pull request number once one is recorded, otherwise its job number. Both are
+    stable for the life of the change; the page's line numbers are not, and that is
+    what cost a wrong exchange on 2026-12-10.
     """
-    if item.kind == DECISION:
-        return f"type {number}"
-    return item.action
+    return f"PR {job.pr}" if job.pr else job.id
 
 
 @dataclass(frozen=True)
 class Waiting:
-    """One thing in his queue. `heading` is the thing, in his words."""
+    """One thing in his queue.
+
+    `name` is what he replies with. `heading` is the thing, in his words. `job` is the
+    change this row belongs to, if any, and `id` is the row's own record - the task id,
+    or the job id for a change-derived row - which is the stable fallback when another
+    row on the same change has already taken the change's name.
+    """
 
     kind: str
+    name: str
     heading: str
     note: str
     action: str
     since: str
     id: str
+    job: str | None = None
     detail: str | None = None
 
     @property
@@ -191,6 +200,41 @@ def _open_steps(tasks: Iterable[Task]) -> dict[str, int]:
     return counts
 
 
+def _one_name_per_change(his: list[Waiting]) -> list[Waiting]:
+    """Make the pair a reply carries - the name and the word - name exactly one row.
+
+    A reply is the row's name plus the word that answers it ("PR 116 merge", "PR 116:
+    14 days"). Two open decisions can live on one job - a decision outlives the step
+    that made it, so a closed step's decision and a later step's decision on the same
+    job both stand - and both rows rendered the change's name with the same word, so a
+    reply by that name named neither (the review of j-0379 built it and saw two "PR 116"
+    rows). The first row to carry a pair, oldest first because that is the order this
+    list is built in, keeps the change's name; a later row with the same name and the
+    same word answers to its own id, which is stable for the life of that row.
+
+    An owner item and a merge line on one change keep the shared name on purpose: their
+    words differ, and the pair is what he replies with, so the word is enough. Giving the
+    second row the job id would name one change twice at once.
+
+    The trade: when the row holding the change's name clears, the next row with the same
+    word takes the name over, so a reply must use the name the row shows at the time.
+    Every row is reachable, and no pair names two rows.
+    """
+    named: set[tuple[str, str]] = set()
+    resolved: list[Waiting] = []
+    for item in his:
+        if item.job is None:
+            resolved.append(item)
+            continue
+        pair = (item.job, item.action)
+        if pair in named:
+            resolved.append(replace(item, name=item.id))
+        else:
+            named.add(pair)
+            resolved.append(item)
+    return resolved
+
+
 def waiting_on_owner(
     tasks: Iterable[Task],
     jobs: Iterable[Job],
@@ -208,6 +252,16 @@ def waiting_on_owner(
     job_list = list(jobs)
     open_on_job = _open_steps(task_list)
     unconfirmed = set(review_unconfirmed)
+    jobs_by_id = {job.id: job for job in job_list}
+
+    def belongs_to(task: Task) -> str:
+        """The change a recorded decision sits on, or the task itself when it has none."""
+        job = jobs_by_id.get(task.job or "")
+        return change_name(job) if job is not None else task.id
+
+    def job_of(task: Task) -> str | None:
+        """The change this task sits on, when that change is on the record."""
+        return task.job if task.job in jobs_by_id else None
 
     his: list[Waiting] = []
     named_by_item: set[str] = set()
@@ -224,11 +278,13 @@ def waiting_on_owner(
             his.append(
                 Waiting(
                     kind=DECISION,
+                    name=belongs_to(task),
                     heading=" ".join(task.owner_item.split()),
                     note="your move",
                     action=ACTIONS[DECISION],
                     since=task.owner_item_at or task.created_at,
                     id=task.id,
+                    job=job_of(task),
                     detail=(task.owner_detail or "").strip() or None,
                 )
             )
@@ -236,6 +292,7 @@ def waiting_on_owner(
             his.append(
                 Waiting(
                     kind=DECISION,
+                    name=belongs_to(task),
                     heading=" ".join(task.open_decision.split()),
                     note=(
                         f"decision, asked by {task.agent} about "
@@ -244,6 +301,7 @@ def waiting_on_owner(
                     action=ACTIONS[DECISION],
                     since=task.created_at,
                     id=task.id,
+                    job=job_of(task),
                 )
             )
 
@@ -268,12 +326,14 @@ def waiting_on_owner(
                 his.append(
                     Waiting(
                         kind=MERGE,
+                        name=change_name(job),
                         heading=job.name_in_words,
                         note=f"passed{reviewed}; the front door merges it once you give "
                         "your word",
                         action=ACTIONS[MERGE],
                         since=job.published_at or job.created_at,
                         id=job.id,
+                        job=job.id,
                         detail=_change_body(job, MERGE),
                     )
                 )
@@ -326,11 +386,13 @@ def waiting_on_owner(
                 his.append(
                     Waiting(
                         kind=WALKTHROUGH,
+                        name=change_name(job),
                         heading=job.name_in_words,
                         note=note,
                         action=ACTIONS[WALKTHROUGH],
                         since=job.handed_over_at or job.created_at,
                         id=job.id,
+                        job=job.id,
                         detail=_change_body(job, WALKTHROUGH, stale=stale),
                     )
                 )
@@ -345,5 +407,6 @@ def waiting_on_owner(
                 )
 
     his.sort(key=lambda item: (item.since, item.kind, item.id))
+    his = _one_name_per_change(his)
     not_his.sort(key=lambda item: (item.since, item.id))
     return his, not_his

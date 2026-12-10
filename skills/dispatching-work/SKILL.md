@@ -25,14 +25,17 @@ clowder start
 It prints: the handover file and its age, and says plainly when it is STALE and why; what waits
 on the owner; the steps in flight; the queue count; the defects seen twice with no job; and the
 defects seen in the last seven days. "Waiting on you" is the same list the board's "For you"
-section shows - a recorded question (answered by its number, "type 1"), a passed change waiting
+section shows - a recorded question, a passed change waiting
 for the merge word ("reply merge"), a change waiting for the walkthrough ("reply pass, or what to
-change") - each with how long it has waited. An owner item counts until `owner --clear`; an
+change") - each with how long it has waited and the change's own name he replies with: its pull
+request number once one is recorded, else its job number; a second decision on that change uses its
+task id, so two open decisions never share a name. An owner item counts until `owner --clear`; an
 open decision counts until `report --decide`. `--clear` does not answer a decision: when one is
 still open it says so and names `--decide`, so a clear never claims a line it did not remove.
 Either kind counts whatever happened to the step that carried it. Work he should not
 be asked about (passed but not yet published, or merged-ready and waiting on CI) is listed apart
-under "not yours" and is never counted, and neither list carries a job or task id. Read the handover it names. If it says
+under "not yours", is never counted, and carries no job or task id, because it is not his to act
+on. Read the handover it names. If it says
 stale, work happened after that handover was written, so treat its "in flight" and "landed"
 sections as out of date and write the next one before the session ends.
 
@@ -56,8 +59,8 @@ The newer pieces, so a fresh you does not have to discover them:
   that repo's changes and walks the owner through them.
 - The owner's pass and merge word live on the job: `clowder job pass`, `clowder job word`,
   `clowder job publish`, `clowder job merge`. Publish and merge refuse without them.
-- The board opens with the catch-up, then "For you" (one line each, the number he replies with,
-  how long it waited), "Running now", "Waiting for a worker" and "What landed since you last looked".
+- The board opens with the catch-up, then "For you" (one line each, the change's own name he
+  replies with, and how long it waited), "Running now", "Waiting for a worker" and "What landed since you last looked".
 - The board is drawn from the state file, so it asks the multiplexer nothing; add `--live` when
   you need the live roster, and the page says which it shows. It is rewritten by every command
   that changes state, so it is current without anyone running `clowder board`.
@@ -228,10 +231,8 @@ clowder job close j-0001
 
 Always pass `--title` in his words: it is the name a landed change carries to him, not a label.
 
-- `job open` **refuses a dirty space**, and refuses to switch branches in the main checkout.
-  Both refusals protect the user's own work. Report the reason; do not work around it.
-- A free space has no branch on it, so nothing is handed back and no branch is held. Two spaces
-  can sit on the base at once.
+- `job open` **refuses a dirty space**, and refuses the main checkout. Both protect your own work.
+- A free space holds no branch, so nothing is handed back; two spaces can sit on the base at once.
 - **One open job per space.** Starting a second one needs the first closed.
 - **One open step per job.** Give each step to the job's own agent with `--job <id>`. The next
   step goes only once the previous one has reported. That is what stops an eval and a unit test

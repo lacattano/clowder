@@ -13,8 +13,8 @@ decision, not an accident. Each section states its own rule in its docstring; th
 is the whole set, so no section can drift without the others being checked:
 
     Waiting on you    newest first - the question he has just been asked is the one
-                      he is looking for. The number he replies with IS this order,
-                      so "1." is the first line he reads.
+                      he is looking for. Each line names the change it is about, so
+                      his reply survives the order changing under him.
     Running now       newest first - the step that just started is the one he wants
                       to know about.
     Queued            oldest first - the item that has waited longest is the one the
@@ -159,11 +159,12 @@ tbody tr:last-child td { border-bottom: 0; }
 /* The heading of a question, then the body under it. The item is one line by rule,
    so it wraps as a heading; the detail keeps its own line breaks and is never cut. */
 .owner-title { font-weight: 600; overflow-wrap: anywhere; }
+.owner-name { font-weight: 600; white-space: nowrap; }
 .owner-detail {
   white-space: pre-wrap; overflow-wrap: anywhere; margin: .35rem 0 0;
   color: var(--ink); font-size: .92rem;
 }
-/* The exact word to type, and how long a question has waited. */
+/* The exact words that answer it, and how long a question has waited. */
 .type {
   display: inline-block; margin-left: .35rem; padding: .05rem .45rem;
   border: 1px solid var(--accent); border-radius: 999px; color: var(--accent);
@@ -733,15 +734,16 @@ def front_door_label(data: BoardData) -> str:
 def waiting_on_you(data: BoardData) -> list[str]:
     """Only what the owner must do, from the one list both views render.
 
-    Order: NEWEST FIRST, on his instruction of 2026-11-19. The number he replies with
-    is this page's own and is the reading order, so "1." is the first line he reads and
-    the last thing he was asked about; a tie on the same second breaks on the record id,
-    descending, so the newer record still comes first.
+    Order: NEWEST FIRST, on his instruction of 2026-11-19, so the last thing he was
+    asked about is the first line he reads. The lines come from
+    `owner.waiting_on_owner`, the same function `clowder start` uses, so the section
+    and the count cannot disagree with it.
 
-    The lines come from `owner.waiting_on_owner`, the same function `clowder start` uses,
-    so the section and the count cannot disagree with it. One line each: the number he
-    replies with, how long it has waited, the thing in his words, and the word that
-    answers it. No task or job id: the number is this page's own.
+    One line each, in the shape he asked for on 2026-12-10: "PR 110 - <what it is> -
+    reply pass". The name is the change's own - its pull request number once one is
+    recorded, else its job number - and it is what he replies with. The page's own
+    line numbers are gone: they move whenever an item clears, and one cost him a wrong
+    exchange.
     """
     his, _ = owner_mod.waiting_on_owner(
         data.tasks,
@@ -751,10 +753,11 @@ def waiting_on_you(data: BoardData) -> list[str]:
     )
     lines: list[str] = []
     ordered = _newest_first(his, lambda item: item.since)
-    for number, item in enumerate(ordered, start=1):
-        # One line by rule: the question, the word that answers it, how long it waited.
-        # The body he was shown before - the options and what each costs - is folded
-        # behind a click, never printed on the page by default.
+    for item in ordered:
+        # One line by rule: the name he replies with, the thing in his words, and the
+        # word that answers it, then how long it waited. The body he was shown before -
+        # the options and what each costs - is folded behind a click, never printed on
+        # the page by default.
         detail = (
             f"<details class='more'><summary>the detail</summary>"
             f"<div class='owner-detail'>{_e(item.detail)}</div></details>"
@@ -762,8 +765,9 @@ def waiting_on_you(data: BoardData) -> list[str]:
             else ""
         )
         lines.append(
-            f"<b>{number}.</b> <span class='owner-title'>{_e(item.heading)}</span> "
-            f"<span class='type'>{_e(owner_mod.answered_by(item, number))}</span>"
+            f"<b class='owner-name'>{_e(item.name)}</b> - "
+            f"<span class='owner-title'>{_e(item.heading)}</span> - "
+            f"<span class='type'>{_e(item.action)}</span>"
             f"<span class='age'>waited {_e(item.waited)}</span> "
             f"<span class='why'>{_e(item.note)}</span>{detail}"
         )

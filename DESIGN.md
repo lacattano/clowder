@@ -813,8 +813,8 @@ well". Measured on this box: a plain command took 0.9s, `clowder agents` 3.3s, `
   commit check on this record, about 1.4s in-process and the larger part of the 3.15s wall time.
   A 0.62s figure quoted earlier was a run where every memo answer still held - a best case, not the
   number. That check is the next target; it is untouched here.
-- **The order is his.** "For you" (one line per question, the number he replies with, and how
-  long it has waited), "Running now" (each worker, what it is on, how long, what it costs the
+- **The order is his.** "For you" (one line per question, the change's own name he replies
+  with, and how long it has waited), "Running now" (each worker, what it is on, how long, what it costs the
   box), plus one line of what the box has left and what the gate would decide now,
   "Waiting for a worker" (the front door's queue, oldest first, with its own warnings), then
   "What landed since you last looked". The records follow, unchanged: the filterable cards,

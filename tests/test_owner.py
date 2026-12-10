@@ -211,9 +211,11 @@ class WaitingOnOwnerTest(unittest.TestCase):
         )
         self.assertEqual([item.heading for item in his], ["earlier", "later"])
 
-    def test_every_line_carries_what_he_types_and_how_long(self) -> None:
+    def test_every_line_carries_the_name_he_replies_with_and_how_long(self) -> None:
         his, _ = waiting_on_owner([task(open_decision="14 days or 30?")], [])
-        self.assertEqual(owner.answered_by(his[0], 3), "type 3")
+        # The task names no job, so its own id is the name he answers with.
+        self.assertEqual(his[0].name, "t-0001")
+        self.assertEqual(his[0].action, "reply with your answer")
         self.assertTrue(his[0].waited, "the wait is measured from the record")
 
     def test_the_review_notes_come_from_the_caller(self) -> None:

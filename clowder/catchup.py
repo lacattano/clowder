@@ -154,14 +154,14 @@ def waiting(tasks: Iterable[Task], jobs: Iterable[Job]) -> list[Item]:
     """What waits on him, oldest first, each with the word that answers it."""
     his, _ = owner_mod.waiting_on_owner(tasks, jobs)
     items: list[Item] = []
-    for number, entry in enumerate(his, start=1):
+    for entry in his:
         items.append(
             Item(
                 key=f"waiting:{entry.kind}:{entry.id}",
                 kind=WAITING,
                 at=entry.since,
-                text=entry.heading,
-                answer=owner_mod.answered_by(entry, number),
+                text=f"{entry.name} - {entry.heading}",
+                answer=entry.action,
                 state=entry.kind,
             )
         )

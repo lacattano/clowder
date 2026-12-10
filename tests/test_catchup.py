@@ -64,9 +64,11 @@ class ItemTest(unittest.TestCase):
         self.assertEqual(items[0].answer, "reply merge")
         self.assertEqual(items[0].kind, catchup.WAITING)
         self.assertIn(" - reply merge", items[0].line)
-        # A recorded question is answered by its number on the list.
+        # A recorded question is answered by the name on its line, not by a number
+        # that moves: the task belongs to no job here, so its id is the name.
         asked = catchup.waiting([task(owner_item="Which page first?", owner_item_at="x")], [])
-        self.assertEqual(asked[0].answer, "type 1")
+        self.assertEqual(asked[0].answer, "reply with your answer")
+        self.assertIn("t-0001 - Which page first?", asked[0].text)
 
     def test_running_and_queued_say_what_and_why(self) -> None:
         running = catchup.running([task()])
