@@ -1330,6 +1330,29 @@ Seen 2026-11-27, both costing time and neither visible until it bit.
   session that cannot be read is reported as `unknown`, never as `none`, and a pane whose config
   no longer names a server it has is shown the same way in reverse.
 
+### 43. The review gate sits where the work finishes, and merge is the backstop
+
+Seen 2026-12-09: eight pull requests merged in one day with no reviewer. The rule was in the
+dispatching skill and the tool only supported it - `job pass` could bind to a branch tip - so
+nothing required a handover, and the pass alone was enough to merge. A rule that lives only in
+the skill is optional in practice, however plainly it is written.
+
+The gate is now where the work finishes, not only at the end:
+
+- **At the worker's report.** `clowder step report` refuses a `ship` step whose job has commits
+  of its own and no handover or pin, and names `clowder job handover <job> --to <reviewer>`. The
+  reviewer is whatever agent clowder resolves for that repo; when the repo has none, the refusal
+  says to run `clowder ensure <repo> --role verifier`. The reason it gives is the one that
+  matters: CI proves the tests pass, not that the change does what it claims. A worker that
+  finishes without a review reports with `--no-review --reason TEXT`, and the waiver goes into
+  the audit line - so a skipped review is a recorded fact, not an omission.
+- **At the merge.** `job merge` refuses when the job has no reviewed commit, unless `--force
+  --reason TEXT` is given, which audits the waiver. This is the backstop for the paths that do
+  not pass through a worker's report.
+
+Neither gate fires for a scout (it changes nothing), for a step with no job, or for a job with
+no commits of its own: there is nothing a reviewer could look at.
+
 ## Prior art
 
 [Firstmate](https://github.com/kunchenguid/firstmate) is the clearest statement of the

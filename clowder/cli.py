@@ -369,6 +369,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="close without the For the owner: line (the report will read as incomplete)",
     )
+    s_report.add_argument(
+        "--no-review",
+        action="store_true",
+        help="finish a ship step without a handover; needs --reason, and the waiver is "
+        "recorded in the audit line",
+    )
+    s_report.add_argument(
+        "--reason",
+        metavar="TEXT",
+        help="why review is waived (required with --no-review, and written to the audit line)",
+    )
     s_report.add_argument("--json", action="store_true")
     s_report.set_defaults(handler=cmd_step_report)
 
@@ -689,6 +700,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     j_merge.add_argument("id")
     j_merge.add_argument("--pr", required=True, help="the pull request number or URL")
+    j_merge.add_argument(
+        "--force",
+        action="store_true",
+        help="merge without a reviewed commit; needs --reason, and the waiver is recorded "
+        "in the audit line",
+    )
+    j_merge.add_argument(
+        "--reason",
+        metavar="TEXT",
+        help="why review is waived (required with --force, and written to the audit line)",
+    )
     j_merge.add_argument("--json", action="store_true")
     j_merge.set_defaults(handler=cmd_job_merge)
 
@@ -2296,6 +2318,95 @@ def cmd_step_close(args: argparse.Namespace) -> int:
     return 0
 
 
+def _reviewer_for(config: Config, job: Job) -> tuple[str, bool]:
+    """The agent that reviews this repo, and whether one is live right now.
+
+    Read-only: `create=False`, so asking who the reviewer is never makes a pane. A
+    repo with none still gets the handover command, with `--to verifier` for the
+    role, and the refusal says how to make one.
+    """
+    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    try:
+        found = _ensure(
+            config,
+            mux,
+            job.repo_path,
+            repo_name=job.repo,
+            role="verifier",
+            kind=DEFAULT_KIND,
+            direction=DEFAULT_DIRECTION,
+            create=False,
+        )
+    except MuxError:
+        return "verifier", False
+    if found.agent is not None:
+        return found.agent.name, True
+    return "verifier", False
+
+
+def _refuse_unreviewed_ship(
+    config: Config, store: StateStore, task: Task, args: argparse.Namespace
+) -> None:
+    """Gate 1: a ship step reports only after its save was handed to a reviewer.
+
+    Where the work finishes is where the gate belongs. The rule was in the skill and
+    the tool only supported it, so a pass could bind to a branch tip and eight pull
+    requests landed in a day with no reviewer. This is the primary gate; `job merge`
+    keeps the backstop.
+
+    It does not fire for a scout (it changes nothing), for a step with no job, or for
+    a job with no commits of its own. `--no-review --reason TEXT` finishes the step
+    anyway and records the waiver, so skipping the review is a fact, not an omission.
+    """
+    reason = (getattr(args, "reason", None) or "").strip()
+    if getattr(args, "no_review", False) and not reason:
+        raise UsageError(
+            "--no-review needs --reason TEXT: the audit line must say why this change "
+            "was finished without a review"
+        )
+    if task.shape != "ship" or not task.job:
+        return
+    job = next((one for one in store.all_jobs() if one.id == task.job), None)
+    if job is None or job.handed_over_at or job.review_commit:
+        return
+    tip = gitcmd.commit_of(job.worktree, job.branch) or gitcmd.commit_of(
+        job.repo_path, job.branch
+    )
+    if tip is None or tip == job.base_commit:
+        return
+
+    who = getattr(args, "by", None) or task.agent or config.front_door_name or "unknown"
+    if getattr(args, "no_review", False):
+        audit.append_audit(
+            store.path,
+            {
+                "action": "review-waived",
+                "at": now_iso(),
+                "by": who.strip(),
+                "step": task.id,
+                "job": job.id,
+                "commit": tip,
+                "reason": reason,
+            },
+        )
+        return
+
+    reviewer, live = _reviewer_for(config, job)
+    handover = f"{PROGRAM} job handover {job.id} --to {reviewer}"
+    if live:
+        where = f"{reviewer} is {job.repo}'s reviewer"
+        advice = handover
+    else:
+        where = f"no reviewer serves {job.repo} yet"
+        advice = f"{PROGRAM} ensure {job.repo} --role verifier, then {handover}"
+    raise StateError(
+        f"{task.id} is a ship step with commits on {job.branch}, and no review has been "
+        f"handed over. CI proves the tests pass, not that the change does what it "
+        f"claims. {where}: {advice}. Or report with --no-review --reason TEXT, and the "
+        f"waiver is recorded."
+    )
+
+
 def cmd_step_report(args: argparse.Namespace) -> int:
     """Close a finished step where it reports, keeping the answer and the facts.
 
@@ -2350,6 +2461,12 @@ def cmd_step_report(args: argparse.Namespace) -> int:
             "changes for him - then report again. To close without one, pass --force; "
             "the report will read as incomplete."
         )
+
+    # Gate 1, where the work finishes: a ship step is not done until a reviewer has
+    # been given the save. CI proves the tests pass, not that the change does what it
+    # claims, and the review step is what the rule is for. The waiver is explicit and
+    # recorded, so a skipped review is a fact on the record rather than an omission.
+    _refuse_unreviewed_ship(config, store, task, args)
 
     mux = Mux(config.mux_bin, config.mux_prompt_argv)
     since, until = _step_window(store, task)
@@ -3709,6 +3826,35 @@ def cmd_job_merge(args: argparse.Namespace) -> int:
     # shows a merged job with no pass cannot be repaired afterwards (d-0182).
     _require_pass(job, f"merged with pull request {args.pr}")
     _require_merge_word(job)
+    # Gate 2, the backstop: a merge lands code a reviewer checked, not only code the
+    # owner passed. The primary gate is at the worker's report; this one catches the
+    # paths that skip it, and a waiver is recorded rather than assumed.
+    if not job.review_commit:
+        reason = (getattr(args, "reason", None) or "").strip()
+        if not getattr(args, "force", False):
+            reviewer, _ = _reviewer_for(config, job)
+            raise StateError(
+                f"{job.id} has no reviewed commit, so nothing says the change does what "
+                f"it claims. Hand it over first: {PROGRAM} job handover {job.id} "
+                f"--to {reviewer}, or pass --force --reason TEXT to merge without a "
+                f"review - the waiver is recorded in the audit line."
+            )
+        if not reason:
+            raise UsageError(
+                "--force without a reviewed commit needs --reason TEXT: the audit line "
+                f"must say why {job.id} is merging unreviewed"
+            )
+        audit.append_audit(
+            store.path,
+            {
+                "action": "merge-review-waived",
+                "at": now_iso(),
+                "job": job.id,
+                "pr": args.pr,
+                "commit": job.commit,
+                "reason": reason,
+            },
+        )
     # A parked job's space is detached, so the recorded commit is the only thing
     # that says what the owner's word is for. If the branch moved by hand since it
     # was parked, a merge would land code he never passed.
