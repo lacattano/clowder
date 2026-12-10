@@ -628,6 +628,86 @@ class LiveBoardTest(unittest.TestCase):
 
 
 class WaitingTest(unittest.TestCase):
+    def test_two_decisions_on_one_change_answer_to_different_names(self) -> None:
+        # A decision outlives the step that made it, so a closed step's decision and a
+        # later step's decision on the same job both stand. Both rows used to render the
+        # change's name with the same reply word, so a reply by that name named neither
+        # (the review of j-0379 built this shape and saw two "PR 116" rows).
+        change = job("j-0001", pr="116")
+        first = task(
+            "t-0041",
+            job="j-0001",
+            open_decision="refund or credit?",
+            created_at="2026-12-10T09:00:00Z",
+        )
+        second = task(
+            "t-0042",
+            job="j-0001",
+            open_decision="14 days or 30?",
+            created_at="2026-12-10T10:00:00Z",
+        )
+        lines = waiting_on_you(data(jobs=[change], tasks=[first, second]))
+        self.assertEqual(len(lines), 2)
+        # One row keeps the change's name; the other answers to its own task id, so each
+        # name reaches exactly one question.
+        self.assertEqual(sum(line.count("PR 116") for line in lines), 1)
+        self.assertEqual(sum(line.count("t-0042") for line in lines), 1)
+        named = next(line for line in lines if "PR 116" in line)
+        other = next(line for line in lines if "t-0042" in line)
+        self.assertIn("refund or credit?", named)
+        self.assertNotIn("14 days or 30?", named)
+        self.assertIn("14 days or 30?", other)
+        self.assertNotIn("refund or credit?", other)
+
+    def test_when_the_named_decision_clears_the_survivor_shows_the_name_it_answers_to(
+        self,
+    ) -> None:
+        # The row holding the change's name clears, so the next row on that change takes
+        # the name over. It is reachable by the name it now shows, and by no other.
+        change = job("j-0001", pr="116")
+        survivor = task(
+            "t-0042",
+            job="j-0001",
+            open_decision="14 days or 30?",
+            created_at="2026-12-10T10:00:00Z",
+        )
+        lines = waiting_on_you(data(jobs=[change], tasks=[survivor]))
+        self.assertEqual(len(lines), 1)
+        self.assertIn("PR 116", lines[0], "the survivor now carries the change's name")
+        self.assertNotIn("t-0042", lines[0], "and no longer answers to the old one")
+        self.assertIn("14 days or 30?", lines[0])
+        self.assertEqual(sum(line.count("PR 116") for line in lines), 1)
+
+    def test_an_owner_item_and_a_merge_line_keep_the_shared_name(self) -> None:
+        # The decision, stated: their reply words differ, and a reply is the name plus the
+        # word, so the pair is unambiguous. Both rows name the change; falling back to the
+        # job id here would name one change twice at once.
+        change = job(
+            "j-0001",
+            pr="116",
+            pass_at="2026-12-10T09:30:00Z",
+            published_at="2026-12-10T10:00:00Z",
+        )
+        # The step carrying the item is closed - a recorded question outlives it - so the
+        # job has no open step and its merge line is offered too.
+        item = task(
+            "t-0041",
+            job="j-0001",
+            status=CLOSED,
+            owner_item="reply pass on the refund change",
+            owner_item_at="2026-12-10T09:00:00Z",
+        )
+        lines = waiting_on_you(data(jobs=[change], tasks=[item]))
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(sum(line.count("PR 116") for line in lines), 2)
+        merge_line = next(line for line in lines if "reply merge" in line)
+        item_line = next(line for line in lines if "reply with your answer" in line)
+        self.assertIn("PR 116", merge_line)
+        self.assertIn("PR 116", item_line)
+        # The pair he replies with is unique: one row is answered by the merge word, the
+        # other by an answer of his own.
+        self.assertNotEqual(merge_line, item_line)
+
     def test_a_change_with_a_pull_request_shows_its_number(self) -> None:
         # The name he replies with is the change's own. A pull request number wins
         # over the job number, because that is the handle he reads in GitHub.

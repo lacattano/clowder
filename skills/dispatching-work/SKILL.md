@@ -28,8 +28,8 @@ defects seen in the last seven days. "Waiting on you" is the same list the board
 section shows - a recorded question, a passed change waiting
 for the merge word ("reply merge"), a change waiting for the walkthrough ("reply pass, or what to
 change") - each with how long it has waited and the change's own name he replies with: its pull
-request number once one is recorded, else its job number, and a task's own id only when the task
-belongs to no job. An owner item counts until `owner --clear`; an
+request number once one is recorded, else its job number; a second decision on that change uses its
+task id, so two open decisions never share a name. An owner item counts until `owner --clear`; an
 open decision counts until `report --decide`. `--clear` does not answer a decision: when one is
 still open it says so and names `--decide`, so a clear never claims a line it did not remove.
 Either kind counts whatever happened to the step that carried it. Work he should not
