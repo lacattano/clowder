@@ -162,8 +162,8 @@ Run `clowder`, or `py -3.15 -m clowder` from a checkout with nothing installed.
   it claims. A change finished without a review is reported with `--no-review --reason TEXT`,
   and the waiver is written to the audit line. A scout step, or a job with no commits, is not
   asked. It is not your command and you do not need
-  it for the usual path - `inbox` closes a reported step from the session, and the read still
-  works afterwards - but a step that closes its own record is never one you must read to clear.
+  it for the usual path - `inbox` closes a reported step from the session - and a ship step it
+  holds back, with commits and no handover, is refused in that same output with the reason.
 
 - **`agents`** is the live roster. Read it before every dispatch. Never carry a list of agent
   names, panes or bus addresses from earlier in the session.

@@ -1847,7 +1847,9 @@ def _reported_since_look(
     return found
 
 
-def _close_reported_steps(store: StateStore, agents: dict[str, AgentInfo]) -> list[Task]:
+def _close_reported_steps(
+    config: Config, store: StateStore, agents: dict[str, AgentInfo]
+) -> tuple[list[Task], list[tuple[Task, str]]]:
     """Close every open step whose worker has finished and left its answer.
 
     A worker reports over the agent bus, and this tool cannot read the front
@@ -1860,9 +1862,21 @@ def _close_reported_steps(store: StateStore, agents: dict[str, AgentInfo]) -> li
     window, the model, the commit - plus one audit line saying the step reported.
     A step that has already reported is no longer open, so a second run closes
     nothing twice, and a worker that reports twice is closed once.
+
+    This is also a closing path, so gate 1 runs here. `inbox` is how the front door
+    clears a reported step, so a gate that lived only in `step report` was optional
+    in practice: the step closed here, with commits and no handover, and the audit
+    line said nothing about it. A step that would be closed is left dispatched and
+    returned with its refusal, because the front door has to see which steps it
+    could not close and why, and the rest of the inbox still has to print.
     """
     closed: list[Task] = []
+    refused: list[tuple[Task, str]] = []
     for task, answer in _reported_since_look(store, agents):
+        unreviewed = _unreviewed_ship(store, task)
+        if unreviewed is not None:
+            refused.append((task, _unreviewed_ship_refusal(config, task, unreviewed[0])))
+            continue
         agent = agents.get(task.agent)
         session_path = task.agent_session or (agent.session_path if agent else None)
         since, until = _step_window(store, task)
@@ -1892,7 +1906,7 @@ def _close_reported_steps(store: StateStore, agents: dict[str, AgentInfo]) -> li
                     "answer_kept": True,
                 },
             )
-    return closed
+    return closed, refused
 
 
 def cmd_inbox(args: argparse.Namespace) -> int:
@@ -1903,7 +1917,9 @@ def cmd_inbox(args: argparse.Namespace) -> int:
     # A step that reported closes itself here, so the next step is not blocked by a
     # record nobody has read yet. This is the same evidence the list below shows,
     # and it is only acted on when the live roster was actually read.
-    just_closed = _close_reported_steps(store, roster) if agents is not None else []
+    just_closed, refused = (
+        _close_reported_steps(config, store, roster) if agents is not None else ([], [])
+    )
     found = [(task, task.answer or "") for task in just_closed]
     found += _reported_since_look(store, roster)
 
@@ -1922,6 +1938,9 @@ def cmd_inbox(args: argparse.Namespace) -> int:
                     for task, answer in found
                 ],
                 "count": len(found),
+                "could_not_close": [
+                    {"id": task.id, "job": task.job, "reason": why} for task, why in refused
+                ],
             }
         )
         return 0
@@ -1948,6 +1967,10 @@ def cmd_inbox(args: argparse.Namespace) -> int:
             f"\n{len(just_closed)} step(s) closed on their report, so their jobs are "
             "free for the next step"
         )
+    if refused:
+        print(f"\n{len(refused)} step(s) reported and could not be closed:")
+        for task, why in refused:
+            print(f"{INDENT}{task.id} stays {task.status}. {why}")
     print(f"\n{len(found)} step(s) have reported. Read one with: {PROGRAM} report <id>")
     return 0
 
@@ -2344,6 +2367,62 @@ def _reviewer_for(config: Config, job: Job) -> tuple[str, bool]:
     return "verifier", False
 
 
+def _branch_tip(job: Job) -> str | None:
+    """The commit at the branch's tip, read from the folder, then from the repo.
+
+    A released space sits detached at the base, so the folder does not name the
+    branch; the branch itself is still in the repo.
+    """
+    return gitcmd.commit_of(job.worktree, job.branch) or gitcmd.commit_of(
+        job.repo_path, job.branch
+    )
+
+
+def _handover_advice(config: Config, job: Job) -> tuple[str, str]:
+    """Who reviews this repo, said the same way at both gates.
+
+    A refusal that names a reviewer nobody made sends the reader to a command that
+    fails. When no reviewer serves the repo, the advice says how to make one first.
+    """
+    reviewer, live = _reviewer_for(config, job)
+    handover = f"{PROGRAM} job handover {job.id} --to {reviewer}"
+    if live:
+        return f"{reviewer} is {job.repo}'s reviewer", handover
+    return (
+        f"no reviewer serves {job.repo} yet",
+        f"{PROGRAM} ensure {job.repo} --role verifier, then {handover}",
+    )
+
+
+def _unreviewed_ship(store: StateStore, task: Task) -> tuple[Job, str] | None:
+    """The job a ship step should have handed over, and the tip it holds; else None.
+
+    The decision, in one place, so every path that closes a step answers the same.
+    It does not fire for a scout (it changes nothing), for a step with no job, or for
+    a job with no commits of its own.
+    """
+    if task.shape != "ship" or not task.job:
+        return None
+    job = next((one for one in store.all_jobs() if one.id == task.job), None)
+    if job is None or job.handed_over_at or job.review_commit:
+        return None
+    tip = _branch_tip(job)
+    if tip is None or tip == job.base_commit:
+        return None
+    return job, tip
+
+
+def _unreviewed_ship_refusal(config: Config, task: Task, job: Job) -> str:
+    """The words a ship step is refused with, wherever it is closed."""
+    where, advice = _handover_advice(config, job)
+    return (
+        f"{task.id} is a ship step with commits on {job.branch}, and no review has been "
+        f"handed over. CI proves the tests pass, not that the change does what it "
+        f"claims. {where}: {advice}. Or report with --no-review --reason TEXT, and the "
+        f"waiver is recorded."
+    )
+
+
 def _refuse_unreviewed_ship(
     config: Config, store: StateStore, task: Task, args: argparse.Namespace
 ) -> None:
@@ -2354,9 +2433,10 @@ def _refuse_unreviewed_ship(
     requests landed in a day with no reviewer. This is the primary gate; `job merge`
     keeps the backstop.
 
-    It does not fire for a scout (it changes nothing), for a step with no job, or for
-    a job with no commits of its own. `--no-review --reason TEXT` finishes the step
-    anyway and records the waiver, so skipping the review is a fact, not an omission.
+    The test is `_unreviewed_ship`, which `inbox` runs too: a step that closes on its
+    report without passing through here is refused there instead. `--no-review
+    --reason TEXT` finishes the step anyway and records the waiver, so skipping the
+    review is a fact, not an omission.
     """
     reason = (getattr(args, "reason", None) or "").strip()
     if getattr(args, "no_review", False) and not reason:
@@ -2364,16 +2444,10 @@ def _refuse_unreviewed_ship(
             "--no-review needs --reason TEXT: the audit line must say why this change "
             "was finished without a review"
         )
-    if task.shape != "ship" or not task.job:
+    found = _unreviewed_ship(store, task)
+    if found is None:
         return
-    job = next((one for one in store.all_jobs() if one.id == task.job), None)
-    if job is None or job.handed_over_at or job.review_commit:
-        return
-    tip = gitcmd.commit_of(job.worktree, job.branch) or gitcmd.commit_of(
-        job.repo_path, job.branch
-    )
-    if tip is None or tip == job.base_commit:
-        return
+    job, tip = found
 
     who = getattr(args, "by", None) or task.agent or config.front_door_name or "unknown"
     if getattr(args, "no_review", False):
@@ -2391,20 +2465,7 @@ def _refuse_unreviewed_ship(
         )
         return
 
-    reviewer, live = _reviewer_for(config, job)
-    handover = f"{PROGRAM} job handover {job.id} --to {reviewer}"
-    if live:
-        where = f"{reviewer} is {job.repo}'s reviewer"
-        advice = handover
-    else:
-        where = f"no reviewer serves {job.repo} yet"
-        advice = f"{PROGRAM} ensure {job.repo} --role verifier, then {handover}"
-    raise StateError(
-        f"{task.id} is a ship step with commits on {job.branch}, and no review has been "
-        f"handed over. CI proves the tests pass, not that the change does what it "
-        f"claims. {where}: {advice}. Or report with --no-review --reason TEXT, and the "
-        f"waiver is recorded."
-    )
+    raise StateError(_unreviewed_ship_refusal(config, task, job))
 
 
 def cmd_step_report(args: argparse.Namespace) -> int:
@@ -3832,17 +3893,26 @@ def cmd_job_merge(args: argparse.Namespace) -> int:
     if not job.review_commit:
         reason = (getattr(args, "reason", None) or "").strip()
         if not getattr(args, "force", False):
-            reviewer, _ = _reviewer_for(config, job)
+            where, advice = _handover_advice(config, job)
             raise StateError(
                 f"{job.id} has no reviewed commit, so nothing says the change does what "
-                f"it claims. Hand it over first: {PROGRAM} job handover {job.id} "
-                f"--to {reviewer}, or pass --force --reason TEXT to merge without a "
-                f"review - the waiver is recorded in the audit line."
+                f"it claims. {where}: {advice}. Or pass --force --reason TEXT to merge "
+                f"without a review - the waiver is recorded in the audit line."
             )
         if not reason:
             raise UsageError(
                 "--force without a reviewed commit needs --reason TEXT: the audit line "
                 f"must say why {job.id} is merging unreviewed"
+            )
+        # The commit the waiver is for is the one the merge lands, so read the branch
+        # now. `job.commit` is set at open to the worktree HEAD and moves only at
+        # publish, handover, pin or park, so on a saved-but-never-published job it
+        # still names the base: the audit line recorded the wrong commit.
+        waived_at = _branch_tip(job)
+        if waived_at is None:
+            raise StateError(
+                f"{job.id} has no reviewed commit and {job.branch} cannot be read now, "
+                "so the commit the waiver is for cannot be named. Nothing was merged."
             )
         audit.append_audit(
             store.path,
@@ -3851,7 +3921,7 @@ def cmd_job_merge(args: argparse.Namespace) -> int:
                 "at": now_iso(),
                 "job": job.id,
                 "pr": args.pr,
-                "commit": job.commit,
+                "commit": waived_at,
                 "reason": reason,
             },
         )

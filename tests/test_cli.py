@@ -6729,6 +6729,46 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(StateStore(self.state).get("t-0001").status, CLOSED)
 
+    def test_a_ship_step_with_commits_is_not_closed_by_inbox(self) -> None:
+        # Gate 1 has to hold on the path the front door uses. `clowder inbox` closes
+        # a reported step itself, and it never went through `step report`, so a ship
+        # step with commits and no handover closed there with no gate at all: status
+        # `dispatched` -> `closed`, audit `['step-report']`, `review_commit` empty.
+        job_id, folder = self.open_a_job()
+        self.save_as_crew(folder)
+        self.assertEqual(self.step("--job", job_id, "ship: add the refund page")[0], 0)
+        self.answer_the_step()
+
+        code, out, err = self.cli("inbox", env=self.state_env())
+        self.assertEqual(code, 0, err)
+        self.assertIn("reported and could not be closed", out)
+        self.assertIn("t-0001 stays dispatched", out)
+        self.assertIn("no review has been handed over", out)
+        self.assertIn(f"job handover {job_id}", out)
+        # The rest of the inbox still prints: the answer is there to read, and the
+        # refusal is one line, not a crash.
+        self.assertIn("the refund page is missing", out)
+        self.assertIn("1 step(s) have reported", out)
+        self.assertEqual(
+            StateStore(self.state).get("t-0001").status, DISPATCHED, "nothing closed"
+        )
+        self.assertIsNone(StateStore(self.state).get_job(job_id).review_commit)
+        trail = self.root / "state.json.audit"
+        actions = [
+            json.loads(one)["action"]
+            for one in (
+                trail.read_text(encoding="utf-8").splitlines() if trail.exists() else []
+            )
+        ]
+        self.assertNotIn("step-report", actions, "no close was recorded")
+
+        # Handed over, the same inbox closes it: the gate is what held it, not a
+        # broken close.
+        self.handover(job_id)
+        code, out, err = self.cli("inbox", env=self.state_env())
+        self.assertEqual(code, 0, err)
+        self.assertEqual(StateStore(self.state).get("t-0001").status, CLOSED)
+
     def test_merge_is_refused_without_a_reviewed_commit(self) -> None:
         # Gate 2, the backstop. A pass binds to the tip when nothing was handed over, so
         # the pass alone used to be enough to merge.
@@ -6778,6 +6818,44 @@ class CliTest(unittest.TestCase):
         self.assertEqual(line["job"], job_id)
         self.assertEqual(line["pr"], "9")
         self.assertEqual(line["reason"], "the fixture has no reviewer")
+
+    def test_a_waived_merge_names_the_commit_it_merges(self) -> None:
+        # The waiver has to name the commit the merge lands. `job.commit` is set at
+        # open to the worktree HEAD and moves only at publish, handover, pin or park,
+        # so on a saved-but-never-published job the audit line named the base commit
+        # instead of the branch tip: the audit said efe65f9 while the branch tip was
+        # 89781a0.
+        job_id, folder = self.open_a_job()
+        tip = self.save_as_crew(folder)
+        self.owner_pass(job_id)
+        self.merge_word(job_id)
+        job = StateStore(self.state).get_job(job_id)
+        self.assertTrue(
+            job.base_commit.startswith(job.commit),
+            "the record still names the base commit: saved, never published",
+        )
+
+        with mock.patch.object(cli, "_merge_pull_request") as merge:
+            code, _, err = self.cli(
+                "job",
+                "merge",
+                job_id,
+                "--pr",
+                "9",
+                "--force",
+                "--reason",
+                "no reviewer for the fixture",
+                env=self.state_env(),
+            )
+        self.assertEqual(code, 0, err)
+        merge.assert_called_once()
+        lines = [
+            json.loads(one)
+            for one in (self.root / "state.json.audit").read_text(encoding="utf-8").splitlines()
+        ]
+        line = next(one for one in lines if one["action"] == "merge-review-waived")
+        self.assertEqual(line["commit"], tip, "the commit the merge lands")
+        self.assertEqual(line["commit"], gitcmd.commit_of(folder, "task/refund"))
 
     def test_a_step_report_without_the_owner_line_is_refused(self) -> None:
         job_id, _ = self.open_a_job()
