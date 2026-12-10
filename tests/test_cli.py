@@ -6906,6 +6906,44 @@ class CliTest(unittest.TestCase):
         self.assertEqual(line["commit"], landed, "the commit the merge lands")
         self.assertEqual(line["commit_from"], "origin/task/refund")
 
+    def test_a_waived_merge_says_origin_has_no_branch_yet(self) -> None:
+        # A branch that was never published is not the same as a remote that could not be
+        # reached. `remote_branch_commit` answers None for both, so the audit line used to
+        # state a read failure on a job where origin was read perfectly well and simply
+        # had no ref. A false reason is the same kind of lie as a false commit.
+        self.add_origin_at_head()
+        job_id, folder = self.open_a_job()
+        tip = self.save_as_crew(folder)
+        self.owner_pass(job_id)
+        self.merge_word(job_id)
+        self.assertIsNone(
+            gitcmd.commit_of(self.repo_path, "origin/task/refund"), "never published"
+        )
+
+        with mock.patch.object(cli, "_merge_pull_request"):
+            code, _, err = self.cli(
+                "job",
+                "merge",
+                job_id,
+                "--pr",
+                "9",
+                "--force",
+                "--reason",
+                "no reviewer for the fixture",
+                env=self.state_env(),
+            )
+        self.assertEqual(code, 0, err)
+        lines = [
+            json.loads(one)
+            for one in (self.root / "state.json.audit").read_text(encoding="utf-8").splitlines()
+        ]
+        line = next(one for one in lines if one["action"] == "merge-review-waived")
+        self.assertEqual(line["commit"], tip)
+        self.assertEqual(
+            line["commit_from"], "task/refund locally, origin has no such branch yet"
+        )
+        self.assertNotIn("could not be read", line["commit_from"], "origin was read fine")
+
     def test_a_waived_merge_with_no_readable_branch_is_refused(self) -> None:
         # Nothing can name the commit the waiver would be for, so the merge is refused
         # rather than recorded against a guess. The refusal comes before the attempt is

@@ -2385,17 +2385,21 @@ def _waived_commit(job: Job) -> tuple[str, str] | None:
     answer: the branch can have moved on origin since the last fetch, and an audit line
     naming a commit the merge never lands is the same class of lie the waiver exists to
     avoid. `ls-remote` asks origin directly - one call, no fetch, and no stale
-    remote-tracking ref behind it. When origin cannot be read the local tip is used, and
-    the second value says so, because the audit line has to carry that.
+    remote-tracking ref behind it. When origin cannot be read, or can be read and has no
+    such branch, the local tip is used and the second value says which of the two it was,
+    because an audit line that gives the wrong reason is the same kind of false record.
     """
     try:
         head = gitcmd.remote_branch_commit(job.repo_path, job.branch)
+        asked = True
     except GitError:
-        head = None
+        head, asked = None, False
     if head:
         return head, f"origin/{job.branch}"
     tip = _branch_tip(job)
     if tip:
+        if asked:
+            return tip, f"{job.branch} locally, origin has no such branch yet"
         return tip, f"{job.branch} locally, origin could not be read"
     return None
 

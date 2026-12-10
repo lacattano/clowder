@@ -1357,8 +1357,10 @@ The gate is now where the work finishes, not only at the end:
   not pass through a worker's report. The waiver names the commit the merge lands, read at
   merge time from the pull request's head on origin - one `ls-remote`, so no fetch and no stale
   remote-tracking ref behind it - with the local tip as the fallback and the audit line saying
-  which of the two it used. `job.commit` is worse than either: it is set at open to the
-  worktree HEAD and moves only at publish, handover, pin or park, so on a
+  which of the two it used. A local tip is labelled with the reason that made it the fallback:
+  origin could not be read, or origin was read and has no such branch yet - a branch never
+  published is not a remote that failed. `job.commit` is worse than either: it is set at open
+  to the worktree HEAD and moves only at publish, handover, pin or park, so on a
   saved-but-never-published job it names the base. When neither origin nor the local branch
   can be read, the merge is refused rather than recorded against a guess. Both refusals give
   the same advice, including `clowder ensure` when no reviewer serves the repo.
