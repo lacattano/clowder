@@ -4083,7 +4083,7 @@ class CliTest(unittest.TestCase):
         self.assertNotIn("the team-page design is ready to read", html)
         self.assertIn("Nothing is recorded as waiting on you.", html)
 
-    def test_owner_items_are_numbered_on_the_board(self) -> None:
+    def test_owner_items_are_named_on_the_board(self) -> None:
         self.dispatch("maker", "myrepo", "ship: first thing", "--worktree", str(self.repo_path))
         self.cli("owner", "t-0001", "--item", "choose A or B", env=self.fake_env())
         # Report the first step first: a second send to the same agent while it is
@@ -4096,9 +4096,11 @@ class CliTest(unittest.TestCase):
         self.cli("owner", "t-0002", "--item", "choose C or D", env=self.fake_env())
         html = (self.root / "board.html").read_text(encoding="utf-8")
         # Newest first, by his instruction of 2026-11-19: the question asked a moment
-        # ago is the one he is looking for. The word he types moves with the line.
-        self.assertIn("<b>1.</b> <span class='owner-title'>choose C or D</span>", html)
-        self.assertIn("<b>2.</b> <span class='owner-title'>choose A or B</span>", html)
+        # ago is the one he is looking for. Each line carries its own name instead of a
+        # number that moves (2026-12-10); these tasks belong to no job, so it is the id.
+        self.assertIn("<b class='owner-name'>t-0002</b>", html)
+        self.assertIn("<b class='owner-name'>t-0001</b>", html)
+        self.assertLess(html.index("choose C or D"), html.index("choose A or B"))
 
     def test_recording_the_answer_clears_the_owner_item(self) -> None:
         self.dispatch(
@@ -6310,7 +6312,9 @@ class CliTest(unittest.TestCase):
         code, out, err = self.cli("catchup", env=self.fake_env())
         self.assertEqual(code, 0, err)
         self.assertIn("Waiting on you:", out)
-        self.assertIn("Which page should the refund link go on? - type 1", out)
+        self.assertIn(
+            "t-0001 - Which page should the refund link go on? - reply with your answer", out
+        )
 
     def test_a_landing_appears_after_a_read_with_no_refresh(self) -> None:
         code, out, err = self.cli("catchup", env=self.fake_env())
@@ -8700,7 +8704,7 @@ class CliTest(unittest.TestCase):
         code, out, err = self.cli("start", env=self.fake_env())
         self.assertEqual(code, 0, err)
         self.assertIn("waiting on you: 3", out)
-        for text in ("reply merge", "reply pass, or what to change", "type "):
+        for text in ("reply merge", "reply pass, or what to change", "reply with your answer"):
             self.assertIn(text, out)
         self.assertIn("14 days or 30 for the refund window?", out, "the decision is listed")
 
@@ -8738,9 +8742,10 @@ class CliTest(unittest.TestCase):
         # both views must render what it returns.
         sentinel = owner_mod.Waiting(
             kind=owner_mod.DECISION,
+            name="t-9999",
             heading="the one shared question",
             note="your move",
-            action="type 1",
+            action=owner_mod.ACTIONS[owner_mod.DECISION],
             since=now_iso(),
             id="t-9999",
         )
@@ -8830,7 +8835,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("waiting on you: 1", out)
         self.assertIn("Approve one capture command", out)
-        self.assertIn("type 1", out)
+        self.assertIn("t-0988", out, "the name he replies with")
 
         code, _, err = self.cli("board", env=self.fake_env())
         self.assertEqual(code, 0, err)
@@ -8838,7 +8843,7 @@ class CliTest(unittest.TestCase):
         section = board_part(html, "needs")
         self.assertIn("count'>1</span>", section)
         self.assertIn("Approve one capture command", section)
-        self.assertIn("type 1", section)
+        self.assertIn("t-0988", section, "the name he replies with")
 
     def test_clearing_a_closed_step_s_item_removes_it_everywhere(self) -> None:
         self.add_owner_item("t-0988", "Approve one capture command in llm-benchmarks")
@@ -8860,7 +8865,7 @@ class CliTest(unittest.TestCase):
         written = next(line for line in out.splitlines() if line.startswith("wrote "))
         text = Path(written.split(maxsplit=1)[1]).read_text(encoding="utf-8")
         self.assertIn("Approve one capture command", text)
-        self.assertIn("type 1", text)
+        self.assertIn("t-0988", text, "the name he replies with")
 
     def test_the_three_live_items_are_the_same_fixture_and_go_when_cleared(self) -> None:
         # The equivalent fixture, not the live file: three questions on closed steps.

@@ -628,14 +628,156 @@ class LiveBoardTest(unittest.TestCase):
 
 
 class WaitingTest(unittest.TestCase):
+    def test_two_decisions_on_one_change_answer_to_different_names(self) -> None:
+        # A decision outlives the step that made it, so a closed step's decision and a
+        # later step's decision on the same job both stand. Both rows used to render the
+        # change's name with the same reply word, so a reply by that name named neither
+        # (the review of j-0379 built this shape and saw two "PR 116" rows).
+        change = job("j-0001", pr="116")
+        first = task(
+            "t-0041",
+            job="j-0001",
+            open_decision="refund or credit?",
+            created_at="2026-12-10T09:00:00Z",
+        )
+        second = task(
+            "t-0042",
+            job="j-0001",
+            open_decision="14 days or 30?",
+            created_at="2026-12-10T10:00:00Z",
+        )
+        lines = waiting_on_you(data(jobs=[change], tasks=[first, second]))
+        self.assertEqual(len(lines), 2)
+        # One row keeps the change's name; the other answers to its own task id, so each
+        # name reaches exactly one question.
+        self.assertEqual(sum(line.count("PR 116") for line in lines), 1)
+        self.assertEqual(sum(line.count("t-0042") for line in lines), 1)
+        named = next(line for line in lines if "PR 116" in line)
+        other = next(line for line in lines if "t-0042" in line)
+        self.assertIn("refund or credit?", named)
+        self.assertNotIn("14 days or 30?", named)
+        self.assertIn("14 days or 30?", other)
+        self.assertNotIn("refund or credit?", other)
+
+    def test_when_the_named_decision_clears_the_survivor_shows_the_name_it_answers_to(
+        self,
+    ) -> None:
+        # The row holding the change's name clears, so the next row on that change takes
+        # the name over. It is reachable by the name it now shows, and by no other.
+        change = job("j-0001", pr="116")
+        survivor = task(
+            "t-0042",
+            job="j-0001",
+            open_decision="14 days or 30?",
+            created_at="2026-12-10T10:00:00Z",
+        )
+        lines = waiting_on_you(data(jobs=[change], tasks=[survivor]))
+        self.assertEqual(len(lines), 1)
+        self.assertIn("PR 116", lines[0], "the survivor now carries the change's name")
+        self.assertNotIn("t-0042", lines[0], "and no longer answers to the old one")
+        self.assertIn("14 days or 30?", lines[0])
+        self.assertEqual(sum(line.count("PR 116") for line in lines), 1)
+
+    def test_an_owner_item_and_a_merge_line_keep_the_shared_name(self) -> None:
+        # The decision, stated: their reply words differ, and a reply is the name plus the
+        # word, so the pair is unambiguous. Both rows name the change; falling back to the
+        # job id here would name one change twice at once.
+        change = job(
+            "j-0001",
+            pr="116",
+            pass_at="2026-12-10T09:30:00Z",
+            published_at="2026-12-10T10:00:00Z",
+        )
+        # The step carrying the item is closed - a recorded question outlives it - so the
+        # job has no open step and its merge line is offered too.
+        item = task(
+            "t-0041",
+            job="j-0001",
+            status=CLOSED,
+            owner_item="reply pass on the refund change",
+            owner_item_at="2026-12-10T09:00:00Z",
+        )
+        lines = waiting_on_you(data(jobs=[change], tasks=[item]))
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(sum(line.count("PR 116") for line in lines), 2)
+        merge_line = next(line for line in lines if "reply merge" in line)
+        item_line = next(line for line in lines if "reply with your answer" in line)
+        self.assertIn("PR 116", merge_line)
+        self.assertIn("PR 116", item_line)
+        # The pair he replies with is unique: one row is answered by the merge word, the
+        # other by an answer of his own.
+        self.assertNotEqual(merge_line, item_line)
+
+    def test_a_change_with_a_pull_request_shows_its_number(self) -> None:
+        # The name he replies with is the change's own. A pull request number wins
+        # over the job number, because that is the handle he reads in GitHub.
+        merge = job("j-0378", pr="110", pass_at=now_iso(), published_at=now_iso())
+        waiting = waiting_on_you(data(jobs=[merge]))
+        self.assertEqual(len(waiting), 1)
+        self.assertIn("PR 110", waiting[0])
+        self.assertNotIn("j-0378", waiting[0], "the pull request number is the name")
+
+    def test_a_change_without_a_pull_request_shows_the_job_number(self) -> None:
+        passed = job("j-0378", pass_at=now_iso(), published_at=now_iso())
+        waiting = waiting_on_you(data(jobs=[passed]))
+        self.assertEqual(len(waiting), 1)
+        self.assertIn("j-0378", waiting[0])
+        self.assertNotIn("PR ", waiting[0], "no number was recorded, so none is shown")
+
+    def test_a_decision_with_no_job_shows_the_task_number(self) -> None:
+        waiting = waiting_on_you(data(tasks=[task("t-0042", open_decision="14 days or 30?")]))
+        self.assertEqual(len(waiting), 1)
+        self.assertIn("<b class='owner-name'>t-0042</b>", waiting[0])
+
+    def test_a_decision_on_a_change_shows_the_change_s_name(self) -> None:
+        # A task belongs to a job, and the job belongs to the change: the line names
+        # the change, and only falls back to the task when it has no job.
+        change = job("j-0378", pr="110")
+        item = task("t-0042", job="j-0378", open_decision="14 days or 30?")
+        waiting = waiting_on_you(data(jobs=[change], tasks=[item]))
+        self.assertEqual(len(waiting), 1)
+        self.assertIn("<b class='owner-name'>PR 110</b>", waiting[0])
+        self.assertNotIn("t-0042", waiting[0], "the change's name is enough")
+
+    def test_not_yours_shows_no_job_or_task_number(self) -> None:
+        # Not yours is the front door's work, not his: he never asked for a handle
+        # there, and one would only invite him to reply to it.
+        passed = job("j-0378", pr="110", pass_at=now_iso())
+        page = data(jobs=[passed])
+        self.assertEqual(waiting_on_you(page), [])
+        worker = " ".join(waiting_for_worker(page))
+        self.assertIn("not yours", worker)
+        self.assertIn("refund", worker)
+        self.assertNotIn("j-0378", worker)
+        self.assertNotIn("PR 110", worker)
+
+    def test_a_long_change_name_keeps_the_row_on_one_line(self) -> None:
+        long_title = "the refund page that tells a customer what they get back " * 6
+        merge = job(
+            "j-0378",
+            title=long_title,
+            pr="110",
+            pass_at=now_iso(),
+            published_at=now_iso(),
+        )
+        lines = waiting_on_you(data(jobs=[merge]))
+        self.assertEqual(len(lines), 1, "one change, one line")
+        # The detail is folded behind a click and keeps its own breaks; the row he
+        # reads is one line.
+        self.assertNotIn("\n", lines[0].split("<details", 1)[0], "the row is one line")
+        self.assertIn("PR 110", lines[0])
+        self.assertIn(long_title.strip(), lines[0], "the change is not clipped")
+        self.assertIn("reply merge", lines[0], "the word that answers it is on the line")
+
     def test_a_decision_waits_on_the_human(self) -> None:
         waiting = waiting_on_you(data(tasks=[task(open_decision="14 days or 30?")]))
         self.assertEqual(len(waiting), 1)
         self.assertIn("decision", waiting[0])
         self.assertIn("14 days or 30?", waiting[0])
-        self.assertIn("type 1", waiting[0], "the number that answers it")
+        self.assertIn("reply with your answer", waiting[0], "the word that answers it")
         self.assertIn("waited", waiting[0], "how long it has waited")
-        self.assertNotIn("t-0001", waiting[0], "no task id in his section")
+        # The task belongs to no job, so its own id is the name he replies with.
+        self.assertIn("t-0001", waiting[0], "the name he answers with")
 
     def test_an_answered_decision_does_not_wait(self) -> None:
         answered = task(
@@ -659,9 +801,9 @@ class WaitingTest(unittest.TestCase):
         self.assertEqual(len(waiting), 1)
         self.assertIn("your move", waiting[0])
         self.assertIn("the team-page design is ready", waiting[0])
-        self.assertIn("type 1", waiting[0])
+        self.assertIn("reply with your answer", waiting[0])
         self.assertIn("waited", waiting[0])
-        self.assertNotIn("t-0001", waiting[0], "no task id in his section")
+        self.assertIn("t-0001", waiting[0], "the name he answers with")
         self.assertLess(
             waiting[0].index("the team-page design"),
             waiting[0].index("your move"),
@@ -792,29 +934,32 @@ class WaitingTest(unittest.TestCase):
             "z" * 600, waiting[0], "the question the decision is about is not clipped"
         )
 
-    def test_owner_items_are_numbered_in_order(self) -> None:
+    def test_owner_items_are_ordered_newest_first_by_name(self) -> None:
         first = task("t-0001", owner_item="choose A or B", owner_item_at="2026-10-01T10:00:00Z")
         second = task(
             "t-0002", owner_item="choose C or D", owner_item_at="2026-10-01T11:00:00Z"
         )
         waiting = waiting_on_you(data(tasks=[second, first]))
         # Newest first, by his instruction: the question he was asked a minute ago is
-        # the one he is looking for. The number he replies with moves with the line.
-        self.assertIn("<b>1.</b> <span class='owner-title'>choose C or D</span>", waiting[0])
-        self.assertIn("<b>2.</b> <span class='owner-title'>choose A or B</span>", waiting[1])
+        # the one he is looking for. Each line carries its own name instead of a number
+        # that moves, so the order can change without changing what he replies with.
+        self.assertIn("<b class='owner-name'>t-0002</b>", waiting[0])
+        self.assertIn("<span class='owner-title'>choose C or D</span>", waiting[0])
+        self.assertIn("<b class='owner-name'>t-0001</b>", waiting[1])
+        self.assertIn("<span class='owner-title'>choose A or B</span>", waiting[1])
 
-    def test_two_items_in_the_same_second_are_numbered_newest_record_first(self) -> None:
+    def test_two_items_in_the_same_second_put_the_newer_record_first(self) -> None:
         # The CI failure: a command writes two questions inside one second, so the
         # moments are equal. A sort on the moment alone kept the store's order, which
-        # is oldest first, and the heading says newest first - so "1." was the older
-        # question. The id is minted when the work arrives, so it breaks the tie.
+        # is oldest first, and the heading says newest first. The id is minted when the
+        # work arrives, so it breaks the tie.
         first = task("t-0001", owner_item="choose A or B", owner_item_at="2026-10-01T10:00:00Z")
         second = task(
             "t-0002", owner_item="choose C or D", owner_item_at="2026-10-01T10:00:00Z"
         )
         waiting = waiting_on_you(data(tasks=[first, second]))
-        self.assertIn("<b>1.</b> <span class='owner-title'>choose C or D</span>", waiting[0])
-        self.assertIn("<b>2.</b> <span class='owner-title'>choose A or B</span>", waiting[1])
+        self.assertIn("<span class='owner-title'>choose C or D</span>", waiting[0])
+        self.assertIn("<span class='owner-title'>choose A or B</span>", waiting[1])
 
     def test_the_running_list_is_newest_first(self) -> None:
         page = data(
@@ -859,21 +1004,21 @@ class WaitingTest(unittest.TestCase):
         self.assertIn("could not check", worker)
         self.assertIn("t-0001", worker)
 
-    def test_an_open_decision_is_numbered_too(self) -> None:
+    def test_an_open_decision_carries_its_name_too(self) -> None:
         waiting = waiting_on_you(data(tasks=[task(open_decision="14 days or 30?")]))
-        self.assertIn("<b>1.</b>", waiting[0])
+        self.assertIn("<b class='owner-name'>t-0001</b>", waiting[0])
         self.assertIn("decision", waiting[0])
         self.assertIn("14 days or 30?", waiting[0])
 
-    def test_owner_items_and_decisions_share_one_numbering(self) -> None:
+    def test_owner_items_and_decisions_are_one_list(self) -> None:
         item = task("t-0001", owner_item="choose A or B", owner_item_at="2026-10-01T10:00:00Z")
         decision = task(
             "t-0002", open_decision="14 days or 30?", created_at="2026-10-01T11:00:00Z"
         )
         waiting = waiting_on_you(data(tasks=[item, decision]))
-        self.assertIn("<b>1.</b>", waiting[0])
-        self.assertIn("14 days or 30?", waiting[0], "the newer question is numbered first")
-        self.assertIn("<b>2.</b>", waiting[1])
+        self.assertIn("<b class='owner-name'>t-0002</b>", waiting[0])
+        self.assertIn("14 days or 30?", waiting[0], "the newer question is first")
+        self.assertIn("<b class='owner-name'>t-0001</b>", waiting[1])
         self.assertIn("choose A or B", waiting[1])
 
     def test_a_merge_and_an_empty_change_are_named(self) -> None:
@@ -946,7 +1091,9 @@ class WaitingTest(unittest.TestCase):
         self.assertIn("the checks then run", waiting[0], "what a pass commits him to")
         self.assertIn("merging is a separate word from you", waiting[0])
         self.assertIn("reply pass", waiting[0], "the reply words are unchanged")
-        self.assertIn("<b>1.</b>", waiting[0], "the number is unchanged")
+        self.assertIn(
+            "<b class='owner-name'>j-0001</b>", waiting[0], "the name he replies with"
+        )
         self.assertIn("owner-detail", waiting[0], "the body is rendered under the row")
 
     def test_a_waiting_change_with_no_summary_says_so(self) -> None:
@@ -1046,8 +1193,8 @@ class WaitingTest(unittest.TestCase):
         waiting = waiting_on_you(data(jobs=[passed]))
         self.assertEqual(len(waiting), 1)
         self.assertIn("reply merge", waiting[0])
-        self.assertIn("refund", waiting[0], "named in words, not by job id")
-        self.assertNotIn("j-0001", waiting[0])
+        self.assertIn("refund", waiting[0], "named in words")
+        self.assertIn("j-0001", waiting[0], "the name he replies with")
 
     def test_a_passed_but_unpublished_change_is_not_his(self) -> None:
         # There is nothing he can do until the front door publishes it and CI runs.
@@ -1083,7 +1230,7 @@ class WaitingTest(unittest.TestCase):
         self.assertEqual(len(waiting), 1)
         self.assertIn("refund", waiting[0])
         self.assertIn("reply pass, or what to change", waiting[0])
-        self.assertNotIn("j-0001", waiting[0], "no job id in his section")
+        self.assertIn("j-0001", waiting[0], "the name he replies with")
         self.assertIn("checked by verifier", waiting[0])
         self.assertIn("waiting for your walkthrough", waiting[0])
         self.assertIn("waited", waiting[0])
@@ -1456,9 +1603,10 @@ class WaitingTest(unittest.TestCase):
         self.assertNotIn("nothing recorded for", running_now(live)[0])
         self.assertEqual(waiting_for_worker(live), [], "working is not stuck")
 
-    def test_for_you_has_no_ids_and_shows_the_wait(self) -> None:
-        # Blocker: his section carried task and job ids, and the wait was buried under
-        # the detail. The number is this page's own; the wait is on the line.
+    def test_for_you_names_each_line_and_shows_the_wait(self) -> None:
+        # The owner answered "board 3" after the numbers had moved, and it named a
+        # different change (2026-12-10). Each line carries the change's own name now,
+        # and the wait is on the line.
         page = data(
             tasks=[
                 task(
@@ -1486,12 +1634,9 @@ class WaitingTest(unittest.TestCase):
         lines = waiting_on_you(page)
         self.assertEqual(len(lines), 3)
         for line in lines:
-            self.assertTrue(
-                "type " in line or "reply " in line, "a way to answer it is on the line"
-            )
+            self.assertTrue("reply " in line, "a way to answer it is on the line")
             self.assertIn("waited ", line)
-            self.assertNotIn("t-000", line, "no task id in his section")
-            self.assertNotIn("j-000", line, "no job id in his section")
+            self.assertIn("owner-name", line, "the name he replies with is on the line")
         item = next(line for line in lines if "choose A or B" in line)
         self.assertLess(item.index("choose A or B"), item.index("waited"))
 
