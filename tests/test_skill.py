@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -349,6 +351,57 @@ class SkillTest(unittest.TestCase):
             self.assertEqual(
                 fields.get("name"), skill, f"the {skill} skill's name is its folder"
             )
+
+    def test_the_map_names_the_roles_and_points_instead_of_repeating_rules(self) -> None:
+        # The review of task/role-skills found the map repeating two sentences of the
+        # crew skill, nearly word for word: the front door's job, and the reviewer's
+        # refusal to record the pass or the merge word. A map that repeats a rule is
+        # the newest place it drifts, so each paragraph names the role and points at
+        # the section that holds its rules (job t-1700).
+        crew = CREW.read_text(encoding="utf-8")
+        section = crew[crew.index("## The roles") : crew.index("## Dispatch: ship or scout")]
+        text = " ".join(section.split())
+        self.assertIn('Its job is in "The model" above', text, "the front door points nowhere")
+        self.assertIn('"The reviewer" below holds the rules for the seat', text)
+        for copied in (
+            "brings answers back",
+            "never builds",
+            "records neither the pass nor the merge word",
+            "runs the senior check",
+        ):
+            self.assertNotIn(copied, text, f"the map restates a rule: {copied}")
+        # One home for each, and it is still there.
+        self.assertEqual(text.count("brings answers back"), 0)
+        self.assertIn("brings answers back", crew, "the front door's job lost its home")
+        self.assertIn("It never records the pass or the merge word.", crew)
+
+    def test_the_maker_skill_does_not_restate_the_rules_it_points_at(self) -> None:
+        # The conflict rule belongs to the crew skill; the maker says only what it
+        # does about a conflict. The pass and merge word belong to the gate. A copy
+        # here disagrees with the original the moment either is edited (job t-1700).
+        text = " ".join(MAKER.read_text(encoding="utf-8").split())
+        self.assertNotIn("take one side", text, "the conflict rule is restated")
+        self.assertNotIn("half-merged", text, "the conflict rule is restated")
+        self.assertIn('"Branches are append-only"', text, "the conflict rule is not pointed at")
+        self.assertNotIn("refuse a worker's name", text, "the refusal is restated")
+        self.assertIn("the owner gate in `/skill:crew`", text, "the gate is not pointed at")
+        # What a maker does about a conflict is its own sentence, not the rule.
+        self.assertIn("A conflict is yours to settle on your branch", text)
+
+    def test_the_restatement_scan_finds_no_rule_doubled_in_one_file(self) -> None:
+        # The scan the review used, kept runnable: a paragraph read whole, so a hard
+        # wrap cannot hide a copy, and runs of eight words compared across the
+        # shipped skills and inside each one (job t-1700).
+        result = subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "restatement_scan.py")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("twice in one file:", result.stdout)
+        self.assertNotIn("  crew:", result.stdout, "a rule is doubled inside the crew skill")
+        self.assertNotIn("  maker:", result.stdout, "a rule is doubled inside the maker skill")
 
     def test_the_maker_skill_holds_the_ship_procedure(self) -> None:
         maker = MAKER.read_text(encoding="utf-8")

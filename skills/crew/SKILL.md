@@ -46,15 +46,14 @@ roster file, rewritten whenever the map is rebuilt.
 A map, not a copy. Each role's procedure is in its own skill; the sections below hold the rules
 that bind all of them.
 
-- **The front door** dispatches, tracks, and brings answers back in the owner's words. Its part
-  ends at the repo: it never builds, never edits, and never answers a research question itself.
-  Its detail is `/skill:dispatching-work`.
+- **The front door** is the one agent the owner talks to. Its job is in "The model" above,
+  and its detail is `/skill:dispatching-work`.
 - **A maker** takes a ship brief, changes one repo on one job's branch in its own space, saves,
   and hands the save to a reviewer. Its part ends at the save: it does not judge its own work,
   and it does not push. Its detail is `/skill:maker`.
-- **A verifier** - the reviewer - holds one repo's held changes one at a time, runs the senior
-  check, and walks the owner through the change. Its part ends at the owner's answer: it records
-  neither the pass nor the merge word. Its detail is `/skill:reviewing-changes`.
+- **A verifier** - the reviewer - checks one held change at a time and walks the owner through
+  it. "The reviewer" below holds the rules for the seat; its procedure is
+  `/skill:reviewing-changes`.
 - **A researcher** reads another company's own documentation and reports what it says, with the
   page and the date. It changes nothing, so its part ends at the report. Its detail is
   `/skill:researcher`.

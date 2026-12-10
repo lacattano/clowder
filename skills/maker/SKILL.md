@@ -43,10 +43,10 @@ diff, and that message is often what he is shown.
 clowder job handover <job-id> --to verifier
 ```
 
-`job handover` merges `origin/<base>` into the branch first, so the reviewer checks the change
-as it will be merged, and refuses unsaved work by name. If the merge conflicts, you resolve it
-in your copy: never take one side, and never leave a half-merged tree. If the command refuses,
-report the refusal. Do not work around it.
+Before you report, run it. It refuses unsaved work by name. A conflict is yours to settle on
+your branch, and then you sync again; the rules for the handover and the merge are in
+`/skill:crew` ("Branches are append-only") and in `/skill:dispatching-work`. If the command
+refuses, report the refusal. Do not work around it.
 
 A refusal is an answer, not a step to route around. The reviewer reads the save the handover
 recorded, so a report sent without a handover is a report about code nobody can check.
@@ -69,8 +69,8 @@ For the owner: <two sentences, his words, what changes for him or for the person
 
 ## What a maker must not do
 
-- **Record the owner's pass, verdict or merge word.** `job pass` and `job word` refuse a
-  worker's name, and rightly: only the owner gives those, and the front door records them.
+- **Record the owner's pass, verdict or merge word.** Who gives them, and who records them, is
+  the owner gate in `/skill:crew`.
 - **Dispatch.** Sending work to another pane is the front door's job. Say what you found and
   stop.
 - **Take work from another pane.** One job, one brief, one space. A request that arrives from

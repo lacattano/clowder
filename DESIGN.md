@@ -1165,7 +1165,11 @@ all five roles - front door, maker, verifier, researcher, teacher - and each par
 skill that holds that role's detail, so a cat can place the others without carrying their
 procedures. The teacher has no skill: nothing dispatches to it yet. The dispatch marker names
 the skill for the role the agent plays (`your role skill is /skill:maker`) and adds no line for
-a role with none, so a cat finds its own file without reading the map first.
+a role with none. The map points at the section that holds a role's rules rather than repeating
+it: a rule held twice drifts, and the review of that first save found the map repeating two
+sentences of the crew skill in different words (job j-0376). `scripts/restatement_scan.py` is
+the mechanical check - it compares runs of eight words across the shipped skills and inside each
+one - and it reports rather than fails, because a shared pointer and a copied rule look alike.
 
 Two tests keep the prose honest. One fails when a CLI command is added and the skill is not
 updated. Another fails when the marker in the skill stops matching the marker in the code.
