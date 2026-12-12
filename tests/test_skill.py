@@ -154,6 +154,29 @@ class SkillTest(unittest.TestCase):
         for rule in ("you do not build", "comes first", "heavy run"):
             self.assertIn(rule, text, f"a core rule is missing: {rule}")
 
+    def test_the_front_door_does_not_fix_the_machine_either(self) -> None:
+        # The owner, 2026-12-12: the front door diagnosed and half-fixed a webcam fault
+        # over two sessions, because the rule stopped at the repository. The machine is
+        # his problem too, and the route is one worker whose name he is given.
+        text = " ".join(read_skill().split())
+        self.assertIn(
+            "You do not build, edit a repo, fix the machine the crew runs on - a driver, a "
+            "device, a desktop setting, anything whose answer is a click or a restart - or "
+            "answer a research question yourself.",
+            text,
+        )
+        self.assertIn(
+            "When the owner's problem is the machine, dispatch one worker, give him that "
+            "worker's name, and stay out: he talks to that worker directly, and it reports "
+            "to you when the thing is settled.",
+            text,
+        )
+        # One home: the widening is the front door's, and it is not copied into the crew
+        # skill or a role skill.
+        crew = " ".join(CREW.read_text(encoding="utf-8").split()).lower()
+        for elsewhere in (crew, " ".join(MAKER.read_text(encoding="utf-8").split()).lower()):
+            self.assertNotIn("fix the machine", elsewhere)
+
     def test_the_skill_opens_with_one_start_command(self) -> None:
         # The reading order is one command, not a list of files a fresh session has
         # to remember, and the skill says what that command's output means.
@@ -909,7 +932,10 @@ class MessageDisciplineTest(unittest.TestCase):
         # a detached folder read as lost work (d-0049). Two lines of the same file paid for it:
         # the duplicated "do not work around it" on the dirty-space rule, and a two-line
         # free-space bullet. So main's cap of 603 stands - a cap that only ever rises is not a
-        # cap.
+        # cap. It moved by two for the machine rule (job j-0395): the front door also refuses
+        # the machine, with the one-worker route to the owner, and three lines of the same file
+        # paid for it - the `job pin` bullet under the handover section that the `job pin` entry
+        # already states - so the cap stood at 603.
         self.assertLessEqual(len(read_skill().splitlines()), 603)
 
 
