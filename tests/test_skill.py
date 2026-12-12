@@ -932,7 +932,10 @@ class MessageDisciplineTest(unittest.TestCase):
         # a detached folder read as lost work (d-0049). Two lines of the same file paid for it:
         # the duplicated "do not work around it" on the dirty-space rule, and a two-line
         # free-space bullet. So main's cap of 603 stands - a cap that only ever rises is not a
-        # cap.
+        # cap. It moved by two for the machine rule (job j-0395): the front door also refuses
+        # the machine, with the one-worker route to the owner, and three lines of the same file
+        # paid for it - the `job pin` bullet under the handover section that the `job pin` entry
+        # already states - so the cap stood at 603.
         self.assertLessEqual(len(read_skill().splitlines()), 603)
 
 
