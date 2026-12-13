@@ -1395,6 +1395,34 @@ The gate is now where the work finishes, not only at the end:
 Neither gate fires for a scout (it changes nothing), for a step with no job, or for a job with
 no commits of its own: there is nothing a reviewer could look at.
 
+### 44. Each rule has one home, and a copy is not a copy for long
+
+The owner, 2026-12-13: the front door kept breaking rules that were written down, "so we have
+docs at different levels and things that are part of the tool". The cause is not a missing rule.
+It is that the same rule sat in two or three skill files in slightly different words, and the
+agent followed whichever copy it had read last. A rule with two copies has no home; it has a
+copy that is already older than the one beside it.
+
+The split, by subject:
+
+- `/skill:crew` holds the rules that bind every role: the model, the roster, reporting, the owner
+gate and the four walkthrough questions, write-for-the-owner, the reviewer's seat, and the hard
+safety rules.
+- `/skill:dispatching-work` holds the front door's mechanics: the commands, the brief and its
+five parts, spaces, jobs, the queue, the board, the handoff to a reviewer, and the cost gate.
+- The role's own file holds its procedure, and nothing else: `maker`, `reviewing-changes`,
+  `researcher`.
+
+A rule deleted from a file leaves one pointer where a reader would otherwise be lost - "the
+owner gate is in `/skill:crew`" - and no summary. A paraphrase is a copy that has already
+drifted. The worked examples move with their rule, because an example is what stops it being
+read as an abstraction.
+
+Two rules were found stated differently enough to matter, and were left alone rather than
+settled here: whether the reviewer walks the owner through a change or reports back so the front
+door does, and whether a merge needs a word of its own or the pass carries it. Both are the
+owner's to decide, not the tool's.
+
 ## Prior art
 
 [Firstmate](https://github.com/kunchenguid/firstmate) is the clearest statement of the

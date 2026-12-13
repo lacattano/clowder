@@ -131,23 +131,28 @@ class SkillTest(unittest.TestCase):
         self.assertIn("exactly one", text.lower())
 
     def test_the_three_writing_rules_are_documented(self) -> None:
-        # Whitespace is flattened so the skill may wrap its prose naturally.
-        text = " ".join(read_skill().split())
-        self.assertIn("Write for the owner, not for the crew", text)
-        self.assertIn("Names, not handles", text)
-        self.assertIn("never ask him to choose between two handles", text)
-        self.assertIn("A question must stand on its own", text)
-        self.assertIn("what changes for him, and what it costs", text)
-        self.assertIn("Say where it happens", text)
-        self.assertIn('do not count it under "waiting on you"', text)
+        # One home: the rules bind every role, so they are in the crew skill, and the
+        # front door's skill points at them (job j-0415).
+        crew = " ".join(CREW.read_text(encoding="utf-8").split())
+        self.assertIn("Write for the owner, not for the crew", crew)
+        self.assertIn("Names, not handles", crew)
+        self.assertIn("Never ask him to choose between two handles", crew)
+        self.assertIn("A question must stand on its own", crew)
+        self.assertIn("what changes for him, and what it costs", crew)
+        self.assertIn("Say where it happens", crew)
+        self.assertIn("If it is not his, do not put it in front of him", crew)
         # Both examples, so the rule cannot drift into an abstraction.
-        self.assertIn("shall I start q-0001 or clear the queue first?", text)
+        self.assertIn("shall I start q-0001 or clear the queue first?", crew)
         good = (
             "In AI-Playwright, a bug stops a second agent being created in a repo that "
             "already has one. The fix is small. Do that first, or clear your other clowder "
             "items first?"
         )
-        self.assertIn(good, text)
+        self.assertIn(good, crew)
+        # The front door's skill must point there rather than carry a second copy.
+        front = " ".join(read_skill().split())
+        self.assertIn("The rules for what he reads are in `/skill:crew`", front)
+        self.assertNotIn("Names, not handles", front, "a second copy came back")
 
     def test_the_skill_forbids_doing_the_work(self) -> None:
         text = read_skill().lower()
@@ -453,7 +458,7 @@ class SkillTest(unittest.TestCase):
         self.assertNotIn("half-merged", text, "the conflict rule is restated")
         self.assertIn('"Branches are append-only"', text, "the conflict rule is not pointed at")
         self.assertNotIn("refuse a worker's name", text, "the refusal is restated")
-        self.assertIn("the owner gate in `/skill:crew`", text, "the gate is not pointed at")
+        self.assertIn("is the owner gate in `/skill:crew`", text, "the gate is not pointed at")
         # What a maker does about a conflict is its own sentence, not the rule.
         self.assertIn("A conflict is yours to settle on your branch", text)
 
@@ -495,6 +500,7 @@ class SkillTest(unittest.TestCase):
             "Start a costly run without an explicit go-ahead",
         ):
             self.assertIn(refusal, text, f"the maker's limit is missing: {refusal}")
+        self.assertIn("is the owner gate in `/skill:crew`", text)
 
     def test_the_crew_skill_carries_the_bus_mechanics(self) -> None:
         # The dispatched marker is short and points at the crew skill, so the
@@ -985,9 +991,13 @@ class MessageDisciplineTest(unittest.TestCase):
         # (job j-0407): the front door's publish and walkthrough lines were rewritten, paid for
         # by a gate pointer repeated at the end of the file, a doubled chain phrase, and a rule
         # the crew gate already holds - so the cap stood at 603. It moved by nothing for the
-        # one-branch handover (job j-0414): the handover section was rewritten in place, and the
-        # reopen bullet paid for the pinned-copy bullet it replaced - so the cap stood at 603.
-        self.assertLessEqual(len(read_skill().splitlines()), 603)
+        # one-branch handover (job j-0414): the handover section was rewritten in place, and
+        # the reopen bullet paid for the pinned-copy bullet it replaced - so the cap stood at
+        # 603. It came down by seventeen for the one-home rule (job j-0415): the three writing
+        # rules moved to the crew skill whole, with their two worked examples, and the
+        # reviewer's seat rules are pointed at instead of copied, while main's reopen bullet
+        # stayed. A cap is the file's real length now, not a ceiling it once reached.
+        self.assertLessEqual(len(read_skill().splitlines()), 586)
 
 
 class AsciiTest(unittest.TestCase):

@@ -60,8 +60,10 @@ The newer pieces, so a fresh you does not have to discover them:
 
 - `clowder inbox` is the one-command check for a finished step; one reviewer per repo holds
   that repo's changes and walks the owner through them.
-- The owner's pass and merge word live on the job; you record both from his one answer, and what
-  the merge did. The reviewer pushes, opens the pull request, watches the checks and merges.
+- The owner's pass and merge word live on the job: `clowder job pass`, `clowder job word`; you
+  record both from his one answer, and what the merge did. The reviewer pushes, opens the pull
+  request, watches the checks and merges; you never push, open a pull request, watch checks or
+  merge.
 - The board opens with the catch-up, then "For you" (one line each, the change's own name he
   replies with, and how long it waited), "Running now", "Waiting for a worker" and "What landed since you last looked".
 - The board is drawn from the state file, so it asks the multiplexer nothing (`--live` adds the
@@ -283,10 +285,8 @@ clowder dispatch myrepo-verifier myrepo "scout: run the unit tests and report" -
   branch returns to the maker's space and the job goes back in progress. Dispatch the fix with
   `--job`, so it lands on the same branch.
 - The reviewer checks and finishes the chain, and talks only about the change in front of the
-  owner and what he asks about it. It does not take new work, dispatch, route, or answer a
-  research question. If the owner asks it for anything else, it points at you.
-- The reviewer never records the pass or the merge word. Those are the owner's, and you record
-  them on his words. `job pass` and `job word` refuse a worker's name.
+  owner and what he asks about it. Its seat's rules are in `/skill:crew` ("The reviewer") and its
+  procedure in `/skill:reviewing-changes`.
 - The board's owner section lists the held changes waiting for him, oldest first, with each one's
   age. Run `clowder board` so the page is current before you relay it.
 
@@ -469,26 +469,9 @@ reaches from his phone, so his phone sees these panes too.
 
 ## Write for the owner, not for the crew
 
-The owner does not read the tool's handles. He reads what will change for him. Every message
-you write for him follows three rules.
-
-**1. Names, not handles.** Name the thing in his words first: "the B-097 branch", "the case
-study page", "the waiting list". A job, task or queue handle goes in brackets after the name,
-and only where he has to type it - a link, a file, a command. Never open a sentence with a
-handle, and never ask him to choose between two handles. Handles stay in the tool and in every
-brief you dispatch; this is a rule about what he reads, not about dropping ids.
-
-**2. A question must stand on its own.** Every decision you put to him states what it is, what
-changes for him, and what it costs, in his words. He must not look anything up.
-
-- bad - "shall I start q-0001 or clear the queue first?"
-- good - "In AI-Playwright, a bug stops a second agent being created in a repo that already has
-  one. The fix is small. Do that first, or clear your other clowder items first?"
-
-**3. Say where it happens.** If an action is his - this chat, a pull-request page, a pane, a
-file - name the place. If it is not his, do not put it in front of him, and do not count it
-under "waiting on you". A worker stepping through its own checklist is not his to act on; a
-pull-request page he must open is.
+The rules for what he reads are in `/skill:crew` ("Write for the owner, not for the crew"):
+names before handles, a question that stands on its own, and the place an action happens. They
+bind every role, so this skill does not restate them.
 
 ## Reporting back
 
