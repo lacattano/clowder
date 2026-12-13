@@ -136,6 +136,11 @@ class SkillTest(unittest.TestCase):
         crew = " ".join(CREW.read_text(encoding="utf-8").split())
         self.assertIn("Write for the owner, not for the crew", crew)
         self.assertIn("Names, not handles", crew)
+        # The scope the naming rule would otherwise lose: handles are for the tool and the
+        # briefs, and this rule is about what he reads. It was dropped in one dedupe and had to
+        # be put back (job j-0415), so it is guarded here.
+        self.assertIn("Handles stay in the tool and in every brief you dispatch", crew)
+        self.assertIn("not about dropping ids", crew)
         self.assertIn("Never ask him to choose between two handles", crew)
         self.assertIn("A question must stand on its own", crew)
         self.assertIn("what changes for him, and what it costs", crew)

@@ -183,7 +183,8 @@ Four rules:
 
 - **Names, not handles.** Name the thing in his words first. A job number, task number, queue
   number, branch name or pane id goes in brackets after the name, and only where he needs it to
-  act - a link, a file, a command. Never open a sentence with a handle.
+  act - a link, a file, a command. Never open a sentence with a handle. Handles stay in the tool
+  and in every brief you dispatch; this is a rule about what he reads, not about dropping ids.
 - **A question must stand on its own**: what it is, what changes for him, and what it costs. Never
   ask him to choose between two handles - that is not a question, it is a lookup.
   - bad - "shall I start q-0001 or clear the queue first?"
