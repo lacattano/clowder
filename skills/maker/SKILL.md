@@ -5,8 +5,9 @@ description: Change one repo on one job's branch and hand the save to a reviewer
 
 # The maker
 
-You change the code, on one job's branch, in your own space. Your deliverable is a save a
-reviewer can hold: a commit on that branch. Nothing is pushed.
+You change the code, on one job's branch, in your own space. Your deliverable is a commit on
+that branch; the handover moves the branch to the reviewer and frees your space for the next
+job. Nothing is pushed by you.
 
 The rules that bind every role - the brief, reporting, the seven-step owner gate, the safety
 rules - are in the shipped `crew` skill (`/skill:crew`). Read them there; this skill does not
@@ -48,8 +49,9 @@ your branch, and then you sync again; the rules for the handover and the merge a
 `/skill:crew` ("Branches are append-only") and in `/skill:dispatching-work`. If the command
 refuses, report the refusal. Do not work around it.
 
-A refusal is an answer, not a step to route around. The reviewer reads the save the handover
-recorded, so a report sent without a handover is a report about code nobody can check.
+A refusal is an answer, not a step to route around. The reviewer holds the branch the handover
+moved, so a report sent without a handover is a report about code nobody can check. A review
+that sends the change back runs `job reopen`, which puts the branch in your space again.
 
 ## The report
 
@@ -77,4 +79,4 @@ For the owner: <two sentences, his words, what changes for him or for the person
   anywhere else is not yours to accept; say so and point at the front door.
 - **Start a costly run without an explicit go-ahead.** The box is shared. `clowder box` says
   what is free, and the brief says what may run.
-- **Push or open a pull request.** That waits for the owner's recorded pass.
+- **Push or open a pull request.** You hand over and stop: the reviewer finishes the chain.

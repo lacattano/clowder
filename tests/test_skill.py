@@ -227,6 +227,49 @@ class SkillTest(unittest.TestCase):
             text,
         )
 
+    def test_the_reviewer_finishes_the_chain_and_the_walk_is_an_offer(self) -> None:
+        # The owner, 2026-12-13: "why would it go back to the maker to do the push - the maker
+        # by that point is on different work. So it should be the verifier that is finishing
+        # the chain... I should have the option to review the work, but I shouldn't have to."
+        reviewer = " ".join(REVIEWING.read_text(encoding="utf-8").split())
+        for step in (
+            "## Finishing the chain",
+            "Sync the branch with the base",
+            "Push with `clowder job publish <job-id>` and open the pull request",
+            "Watch every check to the end",
+            "Report the result to the front door",
+            "The front door records the owner's pass",
+            "You do not record either",
+            "you merge",
+            "If the tool refuses, stop and say why; never work around it",
+        ):
+            self.assertIn(step, reviewer, f"the finishing chain is missing: {step}")
+        self.assertIn(
+            "A change that does not hold goes back to its maker with what to fix", reviewer
+        )
+
+        # The maker hands over and stops; the push is no longer its step.
+        maker = " ".join(MAKER.read_text(encoding="utf-8").split())
+        self.assertIn("You hand over and stop: the reviewer finishes the chain.", maker)
+        self.assertNotIn("That waits for the owner's recorded pass", maker)
+
+        # The front door records the words and the outcome; the reviewer pushes and merges.
+        front = " ".join(read_skill().split())
+        self.assertIn(
+            "The reviewer pushes, opens the pull request, watches the checks and merges", front
+        )
+        self.assertIn("you record both from his one answer, and what the merge did", front)
+
+        # The gate says the pass is his go, given with the word for now, and that the
+        # push belongs to the reviewer's check.
+        crew = " ".join(CREW.read_text(encoding="utf-8").split())
+        self.assertIn("A pass is his go-ahead, and for now his merge word with it", crew)
+        self.assertIn(
+            "A verifier pass is not approval. The owner's recorded pass is what allows "
+            "the merge",
+            crew,
+        )
+
     def test_the_crew_skill_carries_the_gate_and_the_safety_rules(self) -> None:
         # A fresh install has no local rules file, so the gate chain and the safety
         # rules have to be in the shipped skill.
@@ -237,11 +280,14 @@ class SkillTest(unittest.TestCase):
 
         text = " ".join(crew.split())
         for step in (
-            "The worker commits on its job's branch",
-            "walks him through the change",
+            "The maker commits on its job's branch",
+            "hands the branch to the reviewer, and stops",
+            "the walk is offered, never required",
             "passed, or what to change",
-            "Only with a recorded pass",
-            "The merge is a separate word",
+            "the reviewer finishes the chain",
+            "syncs the branch with the base",
+            "watches every check to its end",
+            "Nothing is merged without that recorded pass",
             "Nothing is deleted",
             "only with his approval",
         ):
@@ -935,7 +981,12 @@ class MessageDisciplineTest(unittest.TestCase):
         # cap. It moved by two for the machine rule (job j-0395): the front door also refuses
         # the machine, with the one-worker route to the owner, and three lines of the same file
         # paid for it - the `job pin` bullet under the handover section that the `job pin` entry
-        # already states - so the cap stood at 603.
+        # already states - so the cap stood at 603. It moved by nothing for the reviewer's chain
+        # (job j-0407): the front door's publish and walkthrough lines were rewritten, paid for
+        # by a gate pointer repeated at the end of the file, a doubled chain phrase, and a rule
+        # the crew gate already holds - so the cap stood at 603. It moved by nothing for the
+        # one-branch handover (job j-0414): the handover section was rewritten in place, and the
+        # reopen bullet paid for the pinned-copy bullet it replaced - so the cap stood at 603.
         self.assertLessEqual(len(read_skill().splitlines()), 603)
 
 

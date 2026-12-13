@@ -140,19 +140,26 @@ call does not arrive.
 The owner cannot read or write code. He is never handed a diff as a check, and he is never
 removed from the loop either. The chain, and nothing skips a step:
 
-1. The worker commits on its job's branch. Nothing is pushed, and no pull request exists.
-2. An agent walks him through the change, in his terms, and short by default: one line on what
-   changes for him or a user, and the decisions he must make - nothing else. Then it offers the
-   deeper walk once - the four questions, the recall check, his one-sentence summary, and the rest
-   of the file-by-file walk - and gives a part only if he asks. Wording and documentation are
-   walked as before-and-after text; behaviour through the diff reviewer, file by file, in range
-   mode. He does not read code; he is walked through it. He may ask the worker about the change,
-   and the worker answers and takes no new work from it.
-3. His answer is recorded on that line of work: passed, or what to change. A change means the
-   worker fixes it and the walkthrough happens again on the new commits.
-4. Only with a recorded pass may the branch be pushed and a pull request opened. CI runs there,
-   after his pass, not instead of it.
-5. The merge is a separate word from him, every time. There is no standing permission.
+1. The maker commits on its job's branch, hands the branch to the reviewer, and stops. It does
+   not push, and no pull request exists.
+2. The reviewer checks the save: the senior check, then the tests. It walks him through the
+   change only if he asks - the walk is offered, never required, and a review without one is
+   complete. When he takes it, it is short by default: one line on what changes for him or a
+   user, and the decisions he must make - nothing else. Then it offers the deeper walk once -
+   the four questions, the recall check, his one-sentence summary, and the rest of the
+   file-by-file walk - and gives a part only if he asks. Wording and documentation are walked as
+   before-and-after text; behaviour through the diff reviewer, file by file, in range mode. He
+   does not read code; he is walked through it. He may ask the worker about the change, and the
+   worker answers and takes no new work from it.
+3. If the check holds, the reviewer finishes the chain: it syncs the branch with the base,
+   pushes it, opens the pull request, and watches every check to its end. A change that does not
+   hold goes back to the maker with what to fix instead.
+4. The front door records his answer on that line of work, once the reviewer reports the checks'
+   result: passed, or what to change. A change means the maker fixes it, and the reviewer checks
+   and finishes the new commits the same way.
+5. A pass is his go-ahead, and for now his merge word with it: a passed change merges when CI is
+   green. A red CI needs a fresh pass after the fix. Nothing is merged without that recorded
+   pass, and the reviewer merges only after it.
 6. Nothing is deleted - a file, a branch, a folder, a record - without his word first.
 7. These rules change only with his approval.
 
@@ -165,8 +172,8 @@ removed from the loop either. The chain, and nothing skips a step:
 
 While a job is open its branch is append-only, and the base branch is append-only too:
 
-- Sync at handover: merge `origin/<base>` in first. `job handover` does it, and the reviewer is
-  pinned at the merged tip. Use `job sync` for a later drift.
+- Sync at handover: merge `origin/<base>` in first. `job handover` does it, and the reviewer
+  holds the branch at the merged tip. Use `job sync` for a later drift.
 - Never rebase a branch that has been reviewed or passed. A rebase rewrites the commits, so it
   throws away the reviewed commit, the held ref, and the owner's pass.
 - If the base moved after the pass and the merge is clean, the pass still holds: the reviewed
@@ -227,7 +234,9 @@ licensing round of 2026-11-26, where one explanation worked on the fifth try:
 ## The reviewer
 
 One reviewer per repo with active work. It holds that repo's held changes, one at a time, and
-does both the check and the walkthrough - one role, not two.
+does the check, the finish and the walkthrough - one role, not two. When the check holds it
+finishes the chain - sync, push, pull request, every check to its end - and it merges once the
+owner's pass and word are recorded.
 
 It may discuss only the change in front of the owner, and what he asks about that change. It
 takes no new work, dispatches nothing, routes nothing, and answers no research question. If he
@@ -257,5 +266,5 @@ assume it, and do not change a pane's model mid-task.
 - Do not close panes, tabs or workspaces you did not create, and leave the ones you did create
   in place too: a worker that has reported can still answer a follow-up. Never kill the
   multiplexer server.
-- A verifier pass is not approval. The owner is walked through the change and passes it before
-  anything is pushed.
+- A verifier pass is not approval. The owner's recorded pass is what allows the merge; the
+  push and the pull request are the reviewer's, after its check.

@@ -60,13 +60,12 @@ The newer pieces, so a fresh you does not have to discover them:
 
 - `clowder inbox` is the one-command check for a finished step; one reviewer per repo holds
   that repo's changes and walks the owner through them.
-- The owner's pass and merge word live on the job: `clowder job pass`, `clowder job word`,
-  `clowder job publish`, `clowder job merge`. Publish and merge refuse without them.
+- The owner's pass and merge word live on the job; you record both from his one answer, and what
+  the merge did. The reviewer pushes, opens the pull request, watches the checks and merges.
 - The board opens with the catch-up, then "For you" (one line each, the change's own name he
   replies with, and how long it waited), "Running now", "Waiting for a worker" and "What landed since you last looked".
-- The board is drawn from the state file, so it asks the multiplexer nothing; add `--live` when
-  you need the live roster, and the page says which it shows. It is rewritten by every command
-  that changes state, so it is current without anyone running `clowder board`.
+- The board is drawn from the state file, so it asks the multiplexer nothing (`--live` adds the
+  live roster, and the page says which it shows); every command that changes state rewrites it.
 - The page says when it was drawn and whether anything has changed since the page before it.
   It reloads every 30s while work is in flight, and when idle it refreshes as it comes back to
   his screen. Relay "nothing has landed since ..." as it stands; do not add news.
@@ -255,35 +254,36 @@ Always pass `--title` in his words: it is the name a landed change carries to hi
 
 ## Handing work to a reviewer
 
-One branch lives on one space, so a reviewer cannot hold the writer's branch. It holds the
-writer's **save** instead. The writer saves first, then:
+One branch lives in one space, and the reviewer holds it. `job handover` merges the base in,
+moves the branch into the reviewer's space and frees the writer's for the next job:
 
 ```
 clowder job handover j-0001 --to verifier
 clowder dispatch myrepo-verifier myrepo "scout: run the unit tests and report" --job j-0001
 ```
 
-The first command fills the verifier's copy with the writer's files at that one commit, with no
-branch name on it. The writer keeps its branch and can carry on.
-
 - `job handover` merges `origin/<base>` into the branch first, so the reviewer checks the change
   as it will be merged. It never rebases: a rebase would rewrite the writer's commits and the
   owner's reviewed commit. A conflict aborts the merge, names the files, and stops; the writer
   resolves it. `--no-sync` skips the merge when there is a reason to, and `job sync <job-id>`
   does the same merge later.
-- Unsaved work is refused, with the file names. A reviewer checks a save, not a folder.
+- Unsaved work is refused, with the file names. A reviewer checks a branch, not a folder.
 - A job with no commits of its own yet has nothing to hand over, and that is refused too.
-- The reviewer's copy is left exactly where it was pinned. That folder is the evidence of what
-  was checked, and the commit is recorded on the job.
-- A step sent to a copy that does not hold the save is refused. Do not work around it. Run
+- A reviewer holds one change at a time. A second handover to the same reviewer is refused,
+  naming the job it holds; the first must merge or go back first.
+- A step sent to a folder that is not on the job's branch is refused. Do not work around it. Run
   `job handover` first, so that a report is about the code you think it is about.
 - All of this is on the user's disk. **Nothing is pushed between agents.**
 - One reviewer serves a repo. `job handover` makes one there if the repo has none, and reuses the
-  one it finds. It checks the change and walks the owner through it; the next change waits its turn.
+  one it finds. It checks the change, finishes the chain and walks the owner through it when he
+  asks; the next change waits its turn.
 - **A verifier checks only the repo its pane was opened in.** Do not offer one for a repo with no
   acceptance process; clowder has none at this stage.
-- The reviewer walks and checks, and nothing else. It may discuss only the change in front of the
-  owner and what he asks about it; it does not take new work, dispatch, route, or answer a
+- When the check sends a change back, the reviewer gives it back with `job reopen <job-id>`: the
+  branch returns to the maker's space and the job goes back in progress. Dispatch the fix with
+  `--job`, so it lands on the same branch.
+- The reviewer checks and finishes the chain, and talks only about the change in front of the
+  owner and what he asks about it. It does not take new work, dispatch, route, or answer a
   research question. If the owner asks it for anything else, it points at you.
 - The reviewer never records the pass or the merge word. Those are the owner's, and you record
   them on his words. `job pass` and `job word` refuse a worker's name.
@@ -582,20 +582,20 @@ line is relayed as it stands; to relay a stale one, run `clowder board` first.
 
 ## Walking the owner through a change
 
-The walk belongs to the reviewer, not to you. `job handover` puts the change in the reviewer's
-copy; the brief then says `/skill:reviewing-changes`, and the reviewer reads `skills/reviewing-changes/SKILL.md`
-for the senior check, the four owner questions, and the file-by-file steps. It records the
-senior check as a fixed block in its step report before any walkthrough is booked.
+The finish and the walk both belong to the reviewer. `job handover` puts the change in its copy;
+the brief then says `/skill:reviewing-changes`, which names `skills/reviewing-changes/SKILL.md`
+for the senior check, the chain that finishes the work, the four owner questions, and the
+file-by-file steps. It records the senior check as a fixed block before any walkthrough is booked.
 
-The rules for the gate are the crew rules: the shipped `crew` skill (`/skill:crew`) carries the
-seven-step owner gate and the four walkthrough questions. Read them there; this skill does not
-repeat them.
+A walkthrough is offered to him, never required: he may review the change, and a review without
+a walk is complete. The reviewer finishes the chain - sync, push, pull request, every check to its
+end - and reports the result: green with the count, or the red one with its failing line. It never
+records the pass or the word.
 
-You record his answer on that line of work: passed, or what to change. A pass is recorded with
-`clowder job pass <job> --shown TEXT --answer TEXT --by NAME`; his merge word is separate and
-recorded with `clowder job word <job> --word TEXT --by NAME`. Publishing and merging are
-refused without them. A change means the worker fixes it, and the reviewer walks him through
-the new commits the same way.
+You record his answer on that line of work: passed, or what to change, with a pass recorded by
+`clowder job pass <job> --shown TEXT --answer TEXT --by NAME`. For now his merge word comes with
+it, with `clowder job word <job> --word TEXT --by NAME`, and the reviewer merges once both are on
+the record and the checks are green. You record what the merge did.
 
 ## Rules that hold every time
 
