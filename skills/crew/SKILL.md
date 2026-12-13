@@ -63,26 +63,10 @@ that bind all of them.
 
 ## Dispatch: ship or scout
 
-Every dispatch is one of two shapes, and the brief states which:
-
-- **ship** - change a repo. Deliver a diff on the job's branch, committed, not pushed.
-- **scout** - change nothing. Deliver a written report.
-
-A scout that starts editing is out of scope. A ship that only writes a report has not finished.
-
-A ship task proves where it is before editing: `pwd -P` and `git rev-parse --show-toplevel` must
-both match the repo the brief named. If they do not, stop and report; do not edit. Two ship tasks
-must never share a checkout - a second change to one repo uses its own space.
-
-## The brief has five parts
-
-1. **Shape** - ship or scout.
-2. **The job** - the exact command, the working directory, and the test that says it passed.
-3. **Who receives the answer** - the dispatcher by default; say so when the user is the reader.
-4. **What to report** - and what to ignore.
-5. **What not to do** - in particular, do not start a costly run.
-
-A vague ask wastes the peer's turn.
+Every dispatch is one of two shapes, and the brief states which: a **ship** changes a repo and a
+**scout** changes nothing. The shape, the five parts of a brief and the mechanics of sending one
+are in `/skill:dispatching-work`; what a ship must prove before its first edit is in
+`/skill:maker`.
 
 ## Reporting
 
@@ -199,9 +183,13 @@ Four rules:
 
 - **Names, not handles.** Name the thing in his words first. A job number, task number, queue
   number, branch name or pane id goes in brackets after the name, and only where he needs it to
-  act - a link, a file, a command. Never open a sentence with a handle.
+  act - a link, a file, a command. Never open a sentence with a handle. Handles stay in the tool
+  and in every brief you dispatch; this is a rule about what he reads, not about dropping ids.
 - **A question must stand on its own**: what it is, what changes for him, and what it costs. Never
   ask him to choose between two handles - that is not a question, it is a lookup.
+  - bad - "shall I start q-0001 or clear the queue first?"
+  - good - "In AI-Playwright, a bug stops a second agent being created in a repo that already
+    has one. The fix is small. Do that first, or clear your other clowder items first?"
 - **Say where it happens.** If an action is his, name the place: this chat, a pull-request page, a
   pane, a file. If it is not his, do not put it in front of him.
 - **A judgement carries its arithmetic.** Your own reading - "it is cheap", "this is the safe

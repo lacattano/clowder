@@ -145,9 +145,8 @@ ONE small piece of the change with him, line by line, in plain terms: what each 
 it is there. A function, a test, or one small diff hunk - one piece per change, never every line
 of every file.
 
-**It is the reviewer's job.** The walkthrough is the one moment the change is in front of him and
-you already hold it; a second teaching session would be a second walkthrough voice, the failure
-the crew model exists to prevent.
+**It is the reviewer's job, and the seat's rules are in `/skill:crew`.** A second teaching
+session would be a second walkthrough voice, the failure the crew model exists to prevent.
 
 **A few minutes, and he may skip it.** Name the piece and why you chose it, then read it. If he
 says skip, move on: record it as skipped, not covered.
@@ -217,13 +216,10 @@ the effect.
 
 ## The walkthrough
 
-The short walk is the default. It has two steps:
+The short walk is the default, and `/skill:crew` holds the rule for it. What it looks like here:
 
 1. **The effect line, when the change is internal.** One line on what changes for him or a user.
 2. **The decisions he must make.** Pass or what to change, and any open decision. Then stop.
-
-Then offer the deeper walk once - "want the four questions, the recall check and your sentence?" -
-and give it only if he asks.
 
 The deeper walk keeps the two forms the owner chose on 2026-09-28:
 
@@ -264,9 +260,6 @@ no new work from them.
 
 ## The branch is append-only
 
-A handover merges `origin/<base>` into the branch before it moves to you, so the commit you
-check already contains current base; `job sync` does the same later. Never rebase the branch you are
-reviewing, and never rebase one that has been passed: a rebase rewrites the commits and throws
-away the reviewed commit and the owner's pass. If the base moved after the pass, you run
-`job sync`, which merges, not rebases, and the pass holds while the merge is clean. A conflict
-stops the sync, and the writer resolves it. The base branch itself is append-only.
+The branch is append-only, and the rules for it - sync at handover, never rebase, what a clean
+merge keeps - are in `/skill:crew`, under "Branches are append-only". Never rebase a branch you
+are reviewing or one that has been passed.
