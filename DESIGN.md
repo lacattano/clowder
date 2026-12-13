@@ -221,18 +221,21 @@ dispatch, so a commit made during the step is the one reported.
 What happens after the commit - the walkthrough and everything that follows it - is the owner's
 gate chain, kept in the shipped `crew` skill.
 
-### 18. The handoff is a save, and a reviewer gets a pinned copy
+### 18. The handoff moves the branch, and the reviewer finishes the chain
 
-Decided. Nothing is pushed between agents. A hand over is a **commit**, on the writer's branch,
-on the same disk. The verifier's own copy is then filled with the writer's files at that one
-save, with no branch name on it. So the writer keeps its branch, the reviewer holds the exact
-code it checked, and one branch never sits in two folders.
+Amended 2026-12-13 (job j-0414), superseding the pinned-copy decision the owner overturned.
+Nothing is pushed between agents. A hand over is a **commit on the writer's branch**, and the
+**branch itself moves**: handover frees the writer's space to the base and checks the branch out
+in the reviewer's space, so the reviewer holds a real branch and can push, open the pull request
+and merge. `job pin` is the same move for the case handover refuses - the writer's space has
+moved on - and finds the branch wherever git has it checked out, or rebuilds it on the recorded
+save.
 
-Why the reviewer gets the commit and not the branch: a test result only means something if it
-names the exact code it ran on. If the reviewer followed a branch the writer was still editing,
-the tests could pass on code that no longer exists, and nothing would say so. Pinning the copy
-is what makes the proof reproducible, and naming the commit in the report is what makes it
-checkable later.
+Why the reviewed commit is still named: a test result only means something if it names the exact
+code it ran on, and the reviewed commit is recorded on the job and is the publish gate. Why the
+branch moves: a detached copy can neither push nor merge, and a branch left in the writer's
+folder holds the maker until a publish it no longer owns. One branch, one holder at a time; a
+second handover is refused, naming the job held.
 
 Two consequences worth keeping:
 
@@ -241,7 +244,8 @@ Two consequences worth keeping:
 - A review needs a save to exist at all, and a save is a commit. The gate itself is the owner's
   chain, in the shipped `crew` skill.
 
-Pushing is publishing, not handing over.
+Pushing is the reviewer's, after its check, and before the owner's pass - CI runs there so he
+reads the result before he answers. Merging is the owner's: pass, merge word, reviewed commit.
 
 ### 19. What Firstmate settled, and what we left
 
@@ -490,9 +494,10 @@ keystrokes - and each now does its own work and checks it:
   changed and fails if it did not. It refuses while a step on that agent is unreported, because
   the reset wipes the session copy the answer is read from. A slash command sent through the agent
   prompt is a message, not a command, so the keys path is the only one that works.
-- `clowder job pin <job> --to <reviewer>` pins the job's recorded save into the reviewer's copy
-  and proves the copy holds that commit. It exists for when the writer's space has moved on to a
-  later job, so `job handover` can no longer read the commit from the branch.
+- `clowder job pin <job> --to <reviewer>` moves the branch into the reviewer's space from the
+  recorded save, and proves the space holds that commit. It is the same move handover makes, for
+  when the writer's space has moved on to a later job, so `job handover` can no longer read the
+  branch from that folder.
 - `clowder job open` fetches, then forks the new branch from `origin/<base>`, so a stale local
   branch neither blocks nor contaminates a job. It uses that ref whenever it exists, even after a
   failed fetch, and warns that it may be stale. It refuses only a base whose own history was

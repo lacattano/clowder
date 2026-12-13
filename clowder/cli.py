@@ -2455,7 +2455,8 @@ def _unreviewed_ship(store: StateStore, task: Task) -> tuple[Job, str] | None:
     if task.shape != "ship" or not task.job:
         return None
     job = next((one for one in store.all_jobs() if one.id == task.job), None)
-    if job is None or job.handed_over_at or job.review_commit:
+    reviewed = bool(job and (job.handed_over_at or job.review_commit))
+    if job is None or (reviewed and not job.review_superseded_at):
         return None
     tip = _branch_tip(job)
     if tip is None or tip == job.base_commit:
@@ -3451,6 +3452,107 @@ def _count(worktree: str, rev_range: str) -> int:
         return 0
 
 
+def _move_branch_into(
+    config: Config,
+    store: StateStore,
+    job: Job,
+    folder: str,
+    reviewer_name: str,
+    commit: str,
+    *,
+    force: bool = False,
+) -> str:
+    """Check the job's branch out in `folder`, freeing whoever holds it.
+
+    One branch lives in one space. The holder is found from git, not from the record,
+    so a branch left in any worktree is freed before the switch - the writer's space
+    after a handover, or a space a later job has moved on from. The reviewer's folder
+    must be clean and must hold no other open job. Returns the base ref the previous
+    holder was released to.
+
+    The branch is the thing that moves; there is no detached copy. That is what lets
+    the reviewer push, open the pull request and merge, and it is why `job publish`
+    can require the holder to be on the branch.
+    """
+    busy = next(
+        (
+            other
+            for other in store.open_jobs()
+            if other.id != job.id
+            and (
+                normalise(other.worktree) == normalise(folder)
+                or (gitcmd.current_branch(folder) or "") == other.branch
+            )
+        ),
+        None,
+    )
+    if busy is not None and not force:
+        raise StateError(
+            f"{reviewer_name} already holds {busy.id} ({busy.branch}) in {folder}. "
+            "One branch lives in one space, and a reviewer holds one change at a time. "
+            f"Merge or reopen {busy.id} before handing over {job.id}."
+        )
+
+    unsaved = gitcmd.status_entries(folder)
+    if unsaved and not force:
+        shown = ", ".join(entry.split(maxsplit=1)[-1] for entry in unsaved[:5])
+        raise GitError(
+            f"{reviewer_name} has work that is not saved in {folder}: {shown}. "
+            "Moving the branch into it would write over that work. Save it, or pass "
+            "--force."
+        )
+
+    # Free the branch wherever git says it is checked out. The record can be stale
+    # (the writer's space moved on), so git is the authority.
+    base_ref = gitcmd.resolve_base(job.repo_path, config.worktree_base)
+    for tree in gitcmd.list_worktrees(job.repo_path):
+        if tree.branch != job.branch or normalise(tree.path) == normalise(folder):
+            continue
+        dirty = gitcmd.status_entries(tree.path)
+        if dirty and not force:
+            shown = ", ".join(entry.split(maxsplit=1)[-1] for entry in dirty[:5])
+            raise GitError(
+                f"{tree.path} holds {job.branch} and is not clean: {shown}. The branch "
+                "cannot be moved while that work is unsaved."
+            )
+        gitcmd.detach_at(tree.path, base_ref)
+
+    if gitcmd.branch_exists(folder, job.branch):
+        tip = gitcmd.commit_of(folder, job.branch)
+        if tip != commit:
+            raise GitError(
+                f"{job.branch} is at {(tip or 'no commit')[:7]}, not the save "
+                f"{commit[:7]}. Moving it would hand over a branch whose tip is not "
+                "the commit being checked. Nothing was moved."
+            )
+        gitcmd.switch_branch(folder, job.branch)
+    else:
+        # A local branch that exists nowhere is rebuilt on the recorded save. That is
+        # the case `job pin` exists for; a branch deleted by hand is recovered here.
+        gitcmd.switch_new_branch(folder, job.branch, commit)
+
+    landed = gitcmd.commit_of(folder, "HEAD")
+    if landed != commit:
+        raise GitError(
+            f"{job.branch} is checked out in {folder} but reports "
+            f"{landed or 'no commit'}, not {commit}. Nothing was recorded as handed "
+            "over."
+        )
+
+    job.held_ref = gitcmd.hold_ref(job.repo_path, job.id, commit)
+    # The holder's space is in use, so the job is not released. `released_at` means
+    # the holder's space went back to the base (park and close).
+    job.released_at = None
+    job.worktree = folder
+    job.reviewer = reviewer_name
+    job.review_commit = commit
+    job.review_superseded_at = None
+    job.handed_over_at = now_iso()
+    job.commit = commit
+    store.save()
+    return base_ref
+
+
 def cmd_job_handover(args: argparse.Namespace) -> int:
     """Move the job's branch into the reviewer's space, and free the writer's.
 
@@ -3537,8 +3639,8 @@ def cmd_job_handover(args: argparse.Namespace) -> int:
     top = gitcmd.toplevel(job.repo_path)
     if top and normalise(folder) == normalise(top) and not args.force:
         raise GitError(
-            f"{reviewer.name} works in the main checkout ({folder}). Pinning that to a "
-            "commit would move your own work. Make a reviewer with a copy of its own: "
+            f"{reviewer.name} works in the main checkout ({folder}). Moving the branch "
+            "there would disturb your own work. Make a reviewer with a space of its own: "
             f"`{PROGRAM} ensure {job.repo} --role {args.to} --name <name>`."
         )
     if not folder or not gitcmd.is_repo(folder):
@@ -3547,72 +3649,14 @@ def cmd_job_handover(args: argparse.Namespace) -> int:
             f"({folder or 'unknown'}), so it cannot hold the code to check."
         )
 
-    # One change per reviewer. The held branch is checked out in that folder, so it
-    # is the test: a folder on another open job's branch is holding that job.
-    busy = next(
-        (
-            other
-            for other in store.open_jobs()
-            if other.id != job.id
-            and (
-                normalise(other.worktree) == normalise(folder)
-                or (gitcmd.current_branch(folder) or "") == other.branch
-            )
-        ),
-        None,
-    )
-    if busy is not None and not args.force:
-        raise StateError(
-            f"{reviewer.name} already holds {busy.id} ({busy.branch}) in {folder}. "
-            "One branch lives in one space, and a reviewer holds one change at a time. "
-            f"Merge or reopen {busy.id} before handing over {job.id}."
-        )
-
-    unsaved = gitcmd.status_entries(folder)
-    if unsaved and not args.force:
-        shown = ", ".join(entry.split(maxsplit=1)[-1] for entry in unsaved[:5])
-        raise GitError(
-            f"{reviewer.name} has work that is not saved in {folder}: {shown}. "
-            "Moving the branch into it would write over that work. Save it, or pass "
-            "--force."
-        )
     if not gitcmd.branch_exists(folder, job.branch):
         raise GitError(
             f"{job.branch} does not exist in {reviewer.name}'s clone ({folder}), so "
             "there is no branch to move. Nothing was moved."
         )
-
-    # The move, in the only order git allows: free the branch from the writer's
-    # folder first, then check it out in the reviewer's. A local ref holds the
-    # reviewed commit, so a later branch delete still loses nothing.
-    held = gitcmd.hold_ref(job.repo_path, job.id, commit)
-    base_ref = gitcmd.resolve_base(job.repo_path, config.worktree_base)
-    gitcmd.detach_at(writer, base_ref)
-    try:
-        gitcmd.switch_branch(folder, job.branch)
-    except GitError as exc:
-        raise GitError(
-            f"could not check {job.branch} out in {folder}: {exc}. The writer's space "
-            f"is back at the base ({base_ref}) and the branch still exists; nothing was "
-            "recorded as handed over."
-        ) from exc
-    landed = gitcmd.commit_of(folder, "HEAD")
-    if landed != commit:
-        raise GitError(
-            f"{job.branch} is checked out in {folder} but reports {landed or 'no commit'}, "
-            f"not {commit}. Nothing was recorded as handed over."
-        )
-
-    job.held_ref = held
-    # The holder's space is in use, so the job is not released. `released_at` now
-    # means the holder's space went back to the base (park and close).
-    job.released_at = None
-    job.worktree = folder
-    job.reviewer = reviewer.name
-    job.review_commit = commit
-    job.handed_over_at = now_iso()
-    job.commit = commit
-    store.save()
+    base_ref = _move_branch_into(
+        config, store, job, folder, reviewer.name, commit, force=args.force
+    )
 
     if args.json:
         _emit_json(
@@ -3757,16 +3801,14 @@ def cmd_job_reopen(args: argparse.Namespace) -> int:
             f"{folder} is on {job.branch} but reports no commit. Nothing was recorded."
         )
 
-    # Back in progress: the review is cleared, because the work is going back to be
-    # fixed and checked again. The step reports keep the history of the review.
+    # Back in progress, with the review KEPT. The verdict and its detail are the
+    # reviewer's findings, and a later reader needs them (d-0282: clearing them meant
+    # the verdict could not be recorded at all). `review_superseded_at` says the review
+    # is no longer live: the job reads in progress, the owner is not invited to act on
+    # it, and a new handover clears it.
     job.worktree = folder
-    job.reviewer = None
-    job.review_commit = None
-    job.review_verdict = None
-    job.review_detail = None
-    job.handed_over_at = None
+    job.review_superseded_at = now_iso()
     job.released_at = None
-    job.held_ref = None
     job.commit = tip
     store.save()
 
@@ -3779,21 +3821,27 @@ def cmd_job_reopen(args: argparse.Namespace) -> int:
 
 
 def cmd_job_pin(args: argparse.Namespace) -> int:
-    """Pin a job's saved commit into a reviewer's copy, and prove it landed.
+    """Move the job's branch into a reviewer's space from the recorded save.
 
-    `job handover` needs the writer's folder to still hold the job branch. When
-    the writer has moved on to a later job, that folder no longer does, and the
-    front door used to detach the reviewer's copy by hand. This is that act, with
-    the checks: the copy is a space of its own, clean, and holds no other open job.
+    The same move `job handover` makes, for the case handover refuses: the writer's
+    space has moved on to a later job, so there is no clean folder on the branch to
+    read the save from. The branch is found from git wherever it is checked out (or
+    rebuilt on the recorded save when it exists nowhere), and checked out in the
+    reviewer's space - never a detached copy, so the reviewer can push and merge.
     """
     config, store = _context(args)
     job = store.get_job(args.id)
     if not job.is_open:
         raise StateError(f"{job.id} is closed, so there is nothing to pin.")
 
-    candidate = args.commit or job.review_commit or job.commit
+    # The save to move: named, or the reviewed commit, or the branch's tip. The job's
+    # recorded commit is the last resort, not the first - at open it still names the
+    # base, so taking it first would pin the wrong commit.
+    candidate = args.commit or job.review_commit or gitcmd.commit_of(job.repo_path, job.branch)
     if not candidate and job.held_ref:
         candidate = gitcmd.commit_of(job.repo_path, job.held_ref)
+    if not candidate:
+        candidate = job.commit
     if not candidate:
         raise StateError(f"{job.id} names no commit to pin; pass --commit SHA")
     commit = gitcmd.commit_of(job.repo_path, candidate) or candidate
@@ -3839,47 +3887,13 @@ def cmd_job_pin(args: argparse.Namespace) -> int:
             f"({folder or 'unknown'}), so it cannot hold the code to check."
         )
 
-    busy = next(
-        (
-            other
-            for other in store.open_jobs()
-            if other.id != job.id and normalise(other.worktree) == normalise(folder)
-        ),
-        None,
-    )
-    if busy is not None and not args.force:
-        raise StateError(
-            f"{busy.id} is still open on {reviewer.name}'s folder. Close it first."
-        )
-
-    unsaved = gitcmd.status_entries(folder)
-    if unsaved and not args.force:
-        shown = ", ".join(entry.split(maxsplit=1)[-1] for entry in unsaved[:5])
-        raise GitError(
-            f"{reviewer.name} has work that is not saved in {folder}: {shown}. "
-            "Pinning the folder would write over it. Save it, or pass --force."
-        )
-
-    gitcmd.switch_to_commit(folder, commit)
-    held = gitcmd.commit_of(folder, "HEAD")
-    if held != commit:
-        raise GitError(
-            f"pinned {folder} but it reports {held or 'no commit'}, not {commit}. "
-            "Nothing was recorded."
-        )
-
-    job.reviewer = reviewer.name
-    job.review_commit = commit
-    job.commit = commit
-    job.held_ref = gitcmd.hold_ref(job.repo_path, job.id, commit)
-    job.handed_over_at = now_iso()
-    store.save()
+    _move_branch_into(config, store, job, folder, reviewer.name, commit, force=args.force)
 
     if args.json:
         _emit_json({"job": job.to_dict(), "reviewer": reviewer.name, "commit": commit})
         return 0
     print(f"{job.id} pinned: {job.branch} @ {commit[:7]}")
-    print(f"{INDENT}{reviewer.name} holds it in {folder}")
+    print(f"{INDENT}{reviewer.name} holds the branch in {folder}")
     return 0
 
 
@@ -4114,6 +4128,14 @@ def cmd_job_publish(args: argparse.Namespace) -> int:
             f"{job.id} has no reviewed commit, so nothing says a reviewer checked it. "
             f"Hand it over and let the reviewer check it first: {PROGRAM} job handover "
             f"{job.id}"
+        )
+    holder = gitcmd.current_branch(job.worktree)
+    if holder != job.branch:
+        raise StateError(
+            f"{job.id}'s holder ({job.worktree}) is on {holder or 'a detached HEAD'}, "
+            f"not {job.branch}. Publishing pushes the branch a reviewer holds, so a "
+            "detached copy cannot pass this gate. Put the branch back with "
+            f"`{PROGRAM} job handover {job.id}` or `{PROGRAM} job pin {job.id}`."
         )
     _publish_branch(job, _crew_identity(config))
     job.published_at = now_iso()

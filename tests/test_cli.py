@@ -2061,28 +2061,15 @@ class CliTest(unittest.TestCase):
         )
 
     def test_report_warns_about_work_that_is_on_no_branch(self) -> None:
-        # The gate, where a worker makes its claim. A reviewer commits while pinned
-        # at the writer's save, so its commit hangs on no branch at all.
+        # The gate, where a worker makes its claim. Handover now moves the branch, so
+        # the reviewer's work lands on it; the warning is for a copy a person detached
+        # by hand, and a commit made there still hangs on no branch at all.
         job_id, maker_folder = self.open_a_job()
-        # The writer must save, or there is nothing to pin.
         saved = self.save_something(maker_folder)
-        # A pinned copy is detached: a commit made in it hangs on no branch. Handover
-        # now moves the branch itself, so the reviewer's work lands on the branch.
-        self.assertEqual(
-            self.cli(
-                "job",
-                "pin",
-                job_id,
-                "--to",
-                "verifier",
-                "--name",
-                "myrepo-verifier",
-                "--commit",
-                saved,
-                env=self.state_env(),
-            )[0],
-            0,
-        )
+        self.handover(job_id)
+        verifier_folder = self.verifier_folder()
+        # A person detaches the reviewer's copy at the save it was given.
+        gitcmd.detach_at(verifier_folder, saved)
         self.assertEqual(
             self.cli(
                 "dispatch",
@@ -2095,7 +2082,6 @@ class CliTest(unittest.TestCase):
             )[0],
             0,
         )
-        verifier_folder = self.repo_path / ".worktrees" / "myrepo-verifier"
         self.save_something(verifier_folder, "review-notes.py")
         self.assertTrue(gitcmd.is_detached(verifier_folder))
         self.assertFalse(
@@ -2987,9 +2973,11 @@ class CliTest(unittest.TestCase):
         )
         job = StateStore(self.state).get_job(job_id)
         self.assertEqual(Path(job.worktree).resolve(), maker_folder.resolve())
-        self.assertIsNone(job.reviewer)
-        self.assertIsNone(job.review_commit)
-        self.assertIsNone(job.handed_over_at)
+        # The review stays on the record, marked superseded: the findings are what a
+        # later reader needs, and the verdict can still be recorded (d-0282).
+        self.assertEqual(job.reviewer, "myrepo-verifier")
+        self.assertIsNotNone(job.review_commit)
+        self.assertIsNotNone(job.review_superseded_at)
         self.assertEqual(job.state_in_words, "in progress")
 
     def test_reopen_works_for_a_branch_that_was_never_pushed(self) -> None:
@@ -5881,22 +5869,11 @@ class CliTest(unittest.TestCase):
 
     # -- job pin -----------------------------------------------------------
 
-    def test_job_pin_puts_the_reviewed_commit_in_the_reviewers_copy(self) -> None:
+    def test_job_pin_moves_the_branch_into_the_reviewers_space(self) -> None:
+        # Pin is the same move handover makes, for the case handover refuses. It must
+        # leave a real branch, not a detached copy: a copy cannot push or merge.
         job_id, maker_folder = self.open_a_job()
         commit = self.save_something(maker_folder)
-        self.assertEqual(
-            self.cli(
-                "job",
-                "handover",
-                job_id,
-                "--to",
-                "verifier",
-                "--name",
-                "myrepo-verifier",
-                env=self.state_env(),
-            )[0],
-            0,
-        )
         code, out, err = self.cli(
             "job",
             "pin",
@@ -5909,9 +5886,14 @@ class CliTest(unittest.TestCase):
         )
         self.assertEqual(code, 0, err)
         self.assertIn(f"pinned: task/refund @ {commit[:7]}", out)
-        verifier_folder = self.repo_path / ".worktrees" / "myrepo-verifier"
+        verifier_folder = self.verifier_folder()
+        self.assertEqual(gitcmd.current_branch(verifier_folder), "task/refund")
         self.assertEqual(gitcmd.commit_of(verifier_folder, "HEAD"), commit)
-        self.assertTrue(gitcmd.is_detached(verifier_folder))
+        self.assertFalse(gitcmd.is_detached(verifier_folder), "a branch, not a copy")
+        self.assertIsNone(gitcmd.current_branch(maker_folder), "the writer's space is free")
+        job = StateStore(self.state).get_job(job_id)
+        self.assertEqual(Path(job.worktree).resolve(), verifier_folder.resolve())
+        self.assertIsNone(job.released_at)
 
     def test_job_pin_can_name_a_commit_after_the_writer_moved_on(self) -> None:
         job_id, maker_folder = self.open_a_job()
@@ -5937,6 +5919,100 @@ class CliTest(unittest.TestCase):
         self.assertEqual(job["review_commit"], commit)
         self.assertEqual(job["held_ref"], f"refs/clowder/held/{job_id}")
         self.assertTrue(gitcmd.is_reachable(maker_folder, commit), "the pinned save is held")
+        verifier_folder = self.verifier_folder()
+        self.assertEqual(gitcmd.current_branch(verifier_folder), "task/refund")
+        self.assertEqual(gitcmd.commit_of(verifier_folder, "HEAD"), commit)
+        self.assertFalse(gitcmd.is_detached(verifier_folder))
+
+    def test_a_second_pin_to_a_held_reviewer_is_refused(self) -> None:
+        first_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        self.assertEqual(
+            self.cli(
+                "job",
+                "pin",
+                first_id,
+                "--to",
+                "verifier",
+                "--name",
+                "myrepo-verifier",
+                env=self.state_env(),
+            )[0],
+            0,
+        )
+        second_id, _ = self.open_a_job(label="terms")
+        self.save_something(self.holder_folder(second_id), "terms.py")
+
+        code, _, err = self.cli(
+            "job",
+            "pin",
+            second_id,
+            "--to",
+            "verifier",
+            "--name",
+            "myrepo-verifier",
+            env=self.state_env(),
+        )
+
+        self.assertEqual(code, 1)
+        self.assertIn(f"already holds {first_id}", err)
+        self.assertIn("task/refund", err)
+        self.assertEqual(
+            gitcmd.current_branch(self.verifier_folder()),
+            "task/refund",
+            "the held branch was not displaced",
+        )
+
+    def test_publish_refuses_when_the_holder_is_not_on_the_branch(self) -> None:
+        # The old copy model's shape: a folder detached at the save. It cannot push,
+        # and the publish gate must not pass for it.
+        job_id, maker_folder = self.open_a_job()
+        self.save_as_crew(maker_folder)
+        self.handover(job_id)
+        holder = self.holder_folder(job_id)
+        gitcmd.detach_at(holder, "main")
+        with mock.patch.object(cli.gitcmd, "push_branch") as pushed:
+            code, _, err = self.cli("job", "publish", job_id, env=self.state_env())
+        self.assertEqual(code, 1)
+        self.assertIn("detached HEAD", err)
+        self.assertIn("not task/refund", err)
+        pushed.assert_not_called()
+
+    def test_a_reopened_job_keeps_the_review_and_the_verdict_can_be_recorded(self) -> None:
+        # d-0282: reopen used to clear the review, so the reviewer's verdict could no
+        # longer be recorded. The review stays on the record, marked superseded.
+        job_id, maker_folder = self.open_a_job()
+        self.save_as_crew(maker_folder)
+        self.handover(job_id)
+        self.assertEqual(
+            self.cli("job", "reopen", job_id, "--to", "myrepo-maker", env=self.state_env())[0],
+            0,
+        )
+
+        code, _, err = self.cli(
+            "job",
+            "verdict",
+            job_id,
+            "--verdict",
+            "changes-requested",
+            "--detail",
+            "the tests do not cover an empty cart",
+            "--by",
+            "topcat",
+            env=self.state_env(),
+        )
+
+        self.assertEqual(code, 0, err)
+        job = StateStore(self.state).get_job(job_id)
+        self.assertEqual(job.review_verdict, "changes-requested")
+        self.assertIn("empty cart", job.review_detail or "")
+        self.assertIsNotNone(job.review_superseded_at)
+        self.assertEqual(job.state_in_words, "in progress", "the old review is not live")
+
+        # A new handover clears the superseded mark and is the live review again.
+        self.handover(job_id)
+        fresh = StateStore(self.state).get_job(job_id)
+        self.assertIsNone(fresh.review_superseded_at)
 
     # -- checkouts and a stale base ----------------------------------------
 
@@ -7556,11 +7632,10 @@ class CliTest(unittest.TestCase):
     # -- a job that awaits a merge word frees its space (2026-10-24) --------
 
     def publish_a_pinned_job(self) -> tuple[str, Path]:
-        """A passed, published job whose writer's space still holds its branch.
+        """A passed, published job whose branch is in the reviewer's space.
 
-        `job pin` is the path that leaves the branch in the writer's space: the
-        reviewer holds the save in its own copy, and nothing releases the writer's
-        checkout. That is the job that used to hold the space while it waited.
+        `job pin` moves the branch to the reviewer and frees the writer, so the space
+        this job holds while it waits is the reviewer's.
         """
         job_id, maker_folder = self.open_a_job()
         saved = self.save_as_crew(maker_folder)
@@ -7585,9 +7660,10 @@ class CliTest(unittest.TestCase):
 
     def test_a_published_job_can_be_parked_and_its_space_takes_a_new_job(self) -> None:
         job_id, maker_folder = self.publish_a_pinned_job()
+        holder = self.holder_folder(job_id)
 
-        # Today's refusal, kept as the record of the problem: the space is held.
-        code, _, err = self.cli(
+        # The pin freed the writer's space already, so a new job starts there at once.
+        code, out, err = self.cli(
             "job",
             "open",
             "myrepo",
@@ -7597,9 +7673,10 @@ class CliTest(unittest.TestCase):
             "maker",
             env=self.state_env(),
         )
-        self.assertEqual(code, 2)
-        self.assertIn("still open on this worktree", err)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(gitcmd.current_branch(maker_folder), "task/terms")
 
+        # Park frees the space the job still holds: the reviewer's, where the branch is.
         code, out, err = self.cli("job", "park", job_id, env=self.state_env())
         self.assertEqual(code, 0, err)
         self.assertIn("parked", out)
@@ -7610,7 +7687,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(
             parked.state_in_words, "waiting on your merge word", "his gate is unchanged"
         )
-        self.assertIsNone(gitcmd.current_branch(maker_folder), "the checkout is released")
+        self.assertIsNone(gitcmd.current_branch(holder), "the holder's space is released")
         self.assertIsNotNone(
             gitcmd.commit_of(self.repo_path, "task/refund"), "the branch is kept"
         )

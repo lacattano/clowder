@@ -141,9 +141,9 @@ Run `clowder`, or `py -3.15 -m clowder` from a checkout with nothing installed.
   verifies the session file changed. It refuses while a step on that agent is unreported, and
   when the session does not change it fails instead of claiming success. Do this at a clean
   boundary, not mid-job.
-- **`job pin <job-id>`** pins the job's saved commit into the reviewer's copy. Use it when the
-  writer's space has moved on to a later job and `job handover` cannot reach the branch. It
-  verifies the copy holds the commit and prints the branch and commit it pinned.
+- **`job pin <job-id>`** moves the job's branch into the reviewer's space from the recorded save,
+  for when the writer's space has moved on and `job handover` cannot reach the branch. It is the
+  same move handover makes, and prints the branch and commit it moved.
 - **`job park <job-id>`** frees the space of a job that is passed, published and waiting only
   on the owner's merge word. The branch and the published commit stay on the record, the
   checkout goes back to the base, and the next job starts in the same space - no second pane,
