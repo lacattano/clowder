@@ -212,6 +212,11 @@ class Job:
     # gap with the existence of a review.
     review_verdict: str | None = None
     review_detail: str | None = None
+    # Set when `job reopen` sends the change back. The review stays on the record -
+    # the verdict and its detail are the reviewer's findings, and a later reader needs
+    # them - but it is no longer live: the job reads in progress and the owner is not
+    # invited to act on it. A new handover clears it.
+    review_superseded_at: str | None = None
     released_at: str | None = None
     held_ref: str | None = None
     # The owner's recorded words. A pass lets the branch be published; a merge
@@ -288,7 +293,11 @@ class Job:
             return "waiting on your merge word"
         if self.has_pass:
             return "passed"
-        if self.reviewer and (self.review_commit or self.handed_over_at):
+        if (
+            self.reviewer
+            and (self.review_commit or self.handed_over_at)
+            and not self.review_superseded_at
+        ):
             if self.review_verdict == CHANGES_REQUESTED:
                 return "changes requested"
             if self.review_verdict == PASSED:
@@ -307,6 +316,7 @@ class Job:
             self.is_open
             and self.reviewer
             and self.review_commit
+            and not self.review_superseded_at
             and not self.has_pass
             and tip
             and tip != self.review_commit
@@ -325,6 +335,7 @@ class Job:
             and self.is_open
             and self.reviewer
             and self.review_commit
+            and not self.review_superseded_at
             and not self.has_pass
         ):
             return "review unconfirmed"

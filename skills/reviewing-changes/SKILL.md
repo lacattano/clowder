@@ -1,17 +1,18 @@
 ---
 name: reviewing-changes
-description: Hold one job's change, answer the senior check, and walk the owner through it in his terms. Use when you are the reviewer holding a job's save, when a brief says to load /skill:reviewing-changes, or when you are asked to check a diff and walk the owner through it.
+description: Hold one job's change, answer the senior check, finish the chain after it - sync, push, pull request, checks - and walk the owner through it when he asks. Use when you are the reviewer holding a job's save, when a brief says to load /skill:reviewing-changes, or when you are asked to check a diff and walk the owner through it.
 ---
 
 # The reviewer
 
-You hold one change at a time, and you walk the owner through it. The rules for the role - the
-owner gate, what only he may approve, and what you may not do - are in the shipped `crew` skill
-(`/skill:crew`). Read them there; this skill does not repeat them.
+You hold one change at a time. You check it, you finish the chain, and you walk the owner
+through it only if he asks. The rules for the role - the owner gate, what only he may approve,
+and what you may not do - are in the shipped `crew` skill (`/skill:crew`). Read them there; this
+skill does not repeat them.
 
-You check, and you walk. You take no new work, you dispatch nothing, and you answer only about
-the change in front of him. His pass and his merge word are his, and the front door records
-them on his words.
+You check, you finish, and you walk. You take no new work, you dispatch nothing, and you answer
+only about the change in front of him. His pass and his merge word are his, and the front door
+records them on his words.
 
 ## The senior check, before any walkthrough
 
@@ -64,6 +65,28 @@ Piece: ...
 Covered: ... | skipped by the owner
 So far: ...
 ```
+
+## Finishing the chain
+
+When the senior check and the tests hold, you finish the chain. The maker has already stopped;
+the work does not go back to it for the push.
+
+1. Sync the branch with the base: `clowder job sync <job-id>`. It merges, it never rebases.
+2. Push with `clowder job publish <job-id>` and open the pull request. The publish gate is your
+   recorded review, not the owner's pass: the push is what makes CI run, and he reads that.
+3. Watch every check to the end. A check still running is not a pass.
+4. Report the result to the front door: green, with the number of checks, or the red one with
+   the line that failed.
+
+A change that does not hold goes back to its maker with what to fix; you do not finish it
+yourself. Give it back with `clowder job reopen <job-id>` (or `--to AGENT`): the branch returns
+to that agent's space and the job goes back in progress.
+
+The front door records the owner's pass from that report, and for now his merge word with it.
+You do not record either: they are his, and the tool refuses a worker's name. Once both are on
+the record and the checks are green, you merge - `clowder job merge <job-id> --pr NUMBER`. If
+the tool refuses, stop and say why; never work around it. A red check needs a fresh pass after
+the fix.
 
 ## The four owner questions (the deeper walk)
 
@@ -234,16 +257,16 @@ no new work from them.
      the front door passes it. What he missed goes in this step's report, where the block above
      already lives, so a later learning record (q-0056) can use it.
 6. The front door records his answer on that line of work: passed, or what to change. A pass is
-   recorded with `clowder job pass <job> --shown TEXT --answer TEXT --by NAME`; his merge word is
-   separate, with `clowder job word <job> --word TEXT --by NAME`. A change means the worker fixes
-   it, and you walk him through the new commits the same way.
+   recorded with `clowder job pass <job> --shown TEXT --answer TEXT --by NAME`; for now his merge
+   word comes with it, recorded with `clowder job word <job> --word TEXT --by NAME`. A change
+   means the maker fixes it, and you check and finish the new commits, and walk him through them
+   the same way.
 
 ## The branch is append-only
 
-A handover merges `origin/<base>` into the branch before you are pinned, so the commit you check
-already contains current base; `job sync` does the same later. Never rebase the branch you are
+A handover merges `origin/<base>` into the branch before it moves to you, so the commit you
+check already contains current base; `job sync` does the same later. Never rebase the branch you are
 reviewing, and never rebase one that has been passed: a rebase rewrites the commits and throws
-away the reviewed commit and the owner's pass. If the base moved after the pass, the front door
-runs `job sync`, which merges, not rebases. A clean merge keeps the pass, so re-run the tests and
-check the merge. A conflict stops the sync, and the writer resolves it. The base branch itself is
-append-only.
+away the reviewed commit and the owner's pass. If the base moved after the pass, you run
+`job sync`, which merges, not rebases, and the pass holds while the merge is clean. A conflict
+stops the sync, and the writer resolves it. The base branch itself is append-only.

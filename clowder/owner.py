@@ -349,7 +349,7 @@ def waiting_on_owner(
                     )
                 )
             continue
-        if job.reviewer and job.review_commit and not busy:
+        if job.reviewer and job.review_commit and not job.review_superseded_at and not busy:
             stale = (
                 "moved" if job.id in notes else ("unread" if job.id in unconfirmed else None)
             )

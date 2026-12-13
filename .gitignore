@@ -38,3 +38,6 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Graphify's generated graph and pages, rebuilt on demand.
+graphify-out/
