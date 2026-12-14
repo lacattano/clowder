@@ -308,12 +308,16 @@ no command wrote (defect d-0040); the test now refuses that claim by name.
 Written rules did not hold: on 2026-09-28 the front door took the owner out of the loop within
 an hour of being told he could not read code. So the gate is in the tool.
 
-A job carries two recorded words from the owner, separate from each other:
+A job carries two recorded fields from the owner's answer:
 
 - A **pass**: what he was shown, what he answered, who gave it, and when. It lets the branch be
-  published, and the merge now reads it too. It binds to the reviewed commit, or to the branch
+  published, and the merge reads it too. It binds to the reviewed commit, or to the branch
   tip when the change was never handed over - a job nobody reviewed still has code he passed.
 - A **merge word**: his words, who gave it, and when. It lets the pull request be merged.
+
+The two are recorded from one answer, not asked for twice. The owner settled that on 2026-12-14:
+a pass carries the merge. The fields stay two because the tool and the record read them
+separately, and a red CI after a pass still needs a fresh pass - that is how he works.
 
 `clowder job publish` refuses without a pass. `clowder job merge` refuses without a pass and a
 merge word: a merge lands code he passed, and a record that shows a merged job with no pass
@@ -1420,8 +1424,29 @@ read as an abstraction.
 
 Two rules were found stated differently enough to matter, and were left alone rather than
 settled here: whether the reviewer walks the owner through a change or reports back so the front
-door does, and whether a merge needs a word of its own or the pass carries it. Both are the
-owner's to decide, not the tool's.
+door does, and whether a merge needs a word of its own or the pass carries it.
+
+The owner answered both on 2026-12-14. The reviewer walks him when he asks - the walk is offered,
+never required. And a pass carries the merge, so there is nothing to decide at the merge:
+decision 21 holds the record. The third question - which skill wins when two disagree - he
+answered by removing the premise: the levels do not overlap, so there is no tie to break, and the
+precedence order stays in the user-level `AGENTS.md` under "Which file wins". The guard is the
+scan, not a tie-break rule: `scripts/restatement_scan.py --check` fails on a rule shared by two
+skills and on a word from another level.
+
+### 45. The change summary he reads has three headings, in his words
+
+The owner, 2026-12-14, on what a change summary should say: "here was the aim", "here was the
+plan", "this is what we did different". Three headings, three to six lines in all, in his
+language:
+
+- the aim is what the change was for, in a user's terms;
+- the plan is what was intended when the work started;
+- what we did differently is what changed while it was built or reviewed, and why.
+
+The third heading is required even when the answer is "nothing" - that sentence is the evidence
+the plan held. The shape is in the crew skill with the writing rules, because every report ends
+in words for him, and the reviewer's walkthrough opens with it.
 
 ## Prior art
 

@@ -12,6 +12,9 @@ What is true only on one machine or for one roster lives in a local overlay besi
 workspace - the scope, the multiplexer check, the focus repo, the live roster and the stories
 behind these rules. Read that too. It may add to this floor; it may never weaken it.
 
+The order between these files - which one wins when two disagree - is in the user-level
+`AGENTS.md`, under "Which file wins". Read it there; this skill does not copy it.
+
 ## The model
 
 One harness, several agents, one per pane, each pane on its own model.
@@ -141,9 +144,9 @@ removed from the loop either. The chain, and nothing skips a step:
 4. The front door records his answer on that line of work, once the reviewer reports the checks'
    result: passed, or what to change. A change means the maker fixes it, and the reviewer checks
    and finishes the new commits the same way.
-5. A pass is his go-ahead, and for now his merge word with it: a passed change merges when CI is
-   green. A red CI needs a fresh pass after the fix. Nothing is merged without that recorded
-   pass, and the reviewer merges only after it.
+5. A pass is his go-ahead to merge, and it carries his merge word: his one answer is recorded
+   as both, and a passed change merges when CI is green. A red CI needs a fresh pass after the
+   fix. Nothing is merged without that recorded pass, and the reviewer merges only after it.
 6. Nothing is deleted - a file, a branch, a folder, a record - without his word first.
 7. These rules change only with his approval.
 
@@ -188,7 +191,7 @@ Four rules:
 - **A question must stand on its own**: what it is, what changes for him, and what it costs. Never
   ask him to choose between two handles - that is not a question, it is a lookup.
   - bad - "shall I start q-0001 or clear the queue first?"
-  - good - "In AI-Playwright, a bug stops a second agent being created in a repo that already
+  - good - "In a repo of ours, a bug stops a second agent being created in a repo that already
     has one. The fix is small. Do that first, or clear your other clowder items first?"
 - **Say where it happens.** If an action is his, name the place: this chat, a pull-request page, a
   pane, a file. If it is not his, do not put it in front of him.
@@ -201,11 +204,21 @@ changes the code and a **scout** looks and changes nothing; a **brief** is the i
 a worker; a **space** is the worker's own copy of the repo; a **queue item** is something the
 front door has decided but not yet sent.
 
+### The change summary he reads
+
+When a change is ready, give it to him in three headings, in his words, three to six lines in all:
+
+- **Here was the aim** - what the change was for, in a user's terms: who it helps, and what they
+  can do after it that they could not do before.
+- **Here was the plan** - what was intended when the work started, before anything moved.
+- **This is what we did different** - what changed while it was built or reviewed, and why. It is
+  required even when the answer is "nothing": that sentence is the evidence the plan held.
+
 ### Explaining a forced constraint
 
 When a cost he did not expect has a cause - a small server, a key held by someone else, a step he
-must take - the explanation decides whether he can accept it. Five rules, from the TanCat
-licensing round of 2026-11-26, where one explanation worked on the fifth try:
+must take - the explanation decides whether he can accept it. Five rules, from a licensing
+round on 2026-11-26, where one explanation worked on the fifth try:
 
 - **State the constraint in what it can do to him.** "This key can refund your orders", not "it
   is a merchant key". Mechanism answers a question he did not ask.

@@ -82,7 +82,7 @@ A change that does not hold goes back to its maker with what to fix; you do not 
 yourself. Give it back with `clowder job reopen <job-id>` (or `--to AGENT`): the branch returns
 to that agent's space and the job goes back in progress.
 
-The front door records the owner's pass from that report, and for now his merge word with it.
+The front door records the owner's pass from that report, and his merge word with it.
 You do not record either: they are his, and the tool refuses a worker's name. Once both are on
 the record and the checks are green, you merge - `clowder job merge <job-id> --pr NUMBER`. If
 the tool refuses, stop and say why; never work around it. A red check needs a fresh pass after
@@ -216,7 +216,10 @@ the effect.
 
 ## The walkthrough
 
-The short walk is the default, and `/skill:crew` holds the rule for it. What it looks like here:
+The short walk is the default, and `/skill:crew` holds the rule for it. It opens with the change
+summary in his three headings - here was the aim, here was the plan, this is what we did
+different - three to six lines, and the third heading is required even when it says "nothing".
+What each heading holds is in `/skill:crew` ("Write for the owner"). Then:
 
 1. **The effect line, when the change is internal.** One line on what changes for him or a user.
 2. **The decisions he must make.** Pass or what to change, and any open decision. Then stop.
@@ -253,10 +256,10 @@ no new work from them.
      the front door passes it. What he missed goes in this step's report, where the block above
      already lives, so a later learning record (q-0056) can use it.
 6. The front door records his answer on that line of work: passed, or what to change. A pass is
-   recorded with `clowder job pass <job> --shown TEXT --answer TEXT --by NAME`; for now his merge
-   word comes with it, recorded with `clowder job word <job> --word TEXT --by NAME`. A change
-   means the maker fixes it, and you check and finish the new commits, and walk him through them
-   the same way.
+   recorded with `clowder job pass <job> --shown TEXT --answer TEXT --by NAME`, and his merge
+   word comes with it in that one answer, recorded with `clowder job word <job> --word TEXT --by
+   NAME`. A change means the maker fixes it, and you check and finish the new commits, and walk
+   him through them the same way.
 
 ## The branch is append-only
 

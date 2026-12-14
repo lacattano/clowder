@@ -203,8 +203,8 @@ narrows the search when a repo has several agents. `--no-create` reports without
 Exit code 3 means a human has to decide: no agent serves that repo, and none was made. When that
 happens, tell the user in one line and name what to start:
 
-> No agent is in cat-tan-trading, and I did not start one: <the reason>. Start one there and I
-> will send the job.
+> No agent is in that repo, and I did not start one: <the reason>. Start one there and I will
+> send the job.
 
 Never send a brief to an agent you did not just see in `clowder agents`. Never make a second
 agent under a name that is already live.
@@ -576,9 +576,9 @@ end - and reports the result: green with the count, or the red one with its fail
 records the pass or the word.
 
 You record his answer on that line of work: passed, or what to change, with a pass recorded by
-`clowder job pass <job> --shown TEXT --answer TEXT --by NAME`. For now his merge word comes with
-it, with `clowder job word <job> --word TEXT --by NAME`, and the reviewer merges once both are on
-the record and the checks are green. You record what the merge did.
+`clowder job pass <job> --shown TEXT --answer TEXT --by NAME`. His merge word is recorded from
+that same answer with `clowder job word <job> --word TEXT --by NAME`, and the reviewer merges once
+both are on the record and the checks are green. You record what the merge did.
 
 ## Rules that hold every time
 

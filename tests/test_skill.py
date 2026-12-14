@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -149,7 +150,7 @@ class SkillTest(unittest.TestCase):
         # Both examples, so the rule cannot drift into an abstraction.
         self.assertIn("shall I start q-0001 or clear the queue first?", crew)
         good = (
-            "In AI-Playwright, a bug stops a second agent being created in a repo that "
+            "In a repo of ours, a bug stops a second agent being created in a repo that "
             "already has one. The fix is small. Do that first, or clear your other clowder "
             "items first?"
         )
@@ -158,6 +159,28 @@ class SkillTest(unittest.TestCase):
         front = " ".join(read_skill().split())
         self.assertIn("The rules for what he reads are in `/skill:crew`", front)
         self.assertNotIn("Names, not handles", front, "a second copy came back")
+
+    def test_the_change_summary_has_his_three_headings(self) -> None:
+        # The owner, 2026-12-14, in his words: "here was the aim", "here was the plan",
+        # "this is what we did different". The shape lives with the writing rules, and the walk
+        # opens with it (job j-0419).
+        crew = " ".join(CREW.read_text(encoding="utf-8").split())
+        self.assertIn("### The change summary he reads", crew)
+        for heading in (
+            "Here was the aim",
+            "Here was the plan",
+            "This is what we did different",
+        ):
+            self.assertIn(heading, crew, f"a heading is missing: {heading}")
+        self.assertIn("three to six lines", crew)
+        self.assertIn('required even when the answer is "nothing"', crew)
+        self.assertIn("what the change was for, in a user's terms", crew)
+        self.assertIn("what was intended when the work started", crew)
+
+        # The reviewer's walk opens with it, and names the third part as required.
+        reviewing = " ".join(REVIEWING.read_text(encoding="utf-8").split())
+        self.assertIn("It opens with the change summary in his three headings", reviewing)
+        self.assertIn('third heading is required even when it says "nothing"', reviewing)
 
     def test_the_skill_forbids_doing_the_work(self) -> None:
         text = read_skill().lower()
@@ -270,15 +293,26 @@ class SkillTest(unittest.TestCase):
         )
         self.assertIn("you record both from his one answer, and what the merge did", front)
 
-        # The gate says the pass is his go, given with the word for now, and that the
-        # push belongs to the reviewer's check.
+        # The gate says the pass is his go and carries his merge word - settled by the owner on
+        # 2026-12-14 - and that the push belongs to the reviewer's check.
         crew = " ".join(CREW.read_text(encoding="utf-8").split())
-        self.assertIn("A pass is his go-ahead, and for now his merge word with it", crew)
+        self.assertIn("A pass is his go-ahead to merge, and it carries his merge word", crew)
         self.assertIn(
             "A verifier pass is not approval. The owner's recorded pass is what allows "
             "the merge",
             crew,
         )
+        # A red CI after a pass still needs a fresh pass; that is how he works.
+        self.assertIn("A red CI needs a fresh pass after the fix", crew)
+
+    def test_the_merge_word_is_settled_and_no_skill_calls_it_provisional(self) -> None:
+        # The owner, 2026-12-14: a pass carries the merge. "for now" was the wording of an open
+        # question, so it cannot come back into any skill (job j-0419).
+        for path in (CREW, SKILL, REVIEWING, MAKER, RESEARCHER):
+            text = " ".join(path.read_text(encoding="utf-8").split())
+            self.assertNotIn("for now", text, f"provisional wording is back in {path.name}")
+        reviewing = " ".join(REVIEWING.read_text(encoding="utf-8").split())
+        self.assertIn("his merge word with it", reviewing)
 
     def test_the_crew_skill_carries_the_gate_and_the_safety_rules(self) -> None:
         # A fresh install has no local rules file, so the gate chain and the safety
@@ -466,6 +500,72 @@ class SkillTest(unittest.TestCase):
         self.assertIn("is the owner gate in `/skill:crew`", text, "the gate is not pointed at")
         # What a maker does about a conflict is its own sentence, not the rule.
         self.assertIn("A conflict is yours to settle on your branch", text)
+
+    def test_the_shipped_skills_pass_the_restatement_check(self) -> None:
+        # The scan reports; --check fails. A rule copied into a second skill, or a word from
+        # another level, now fails the build instead of waiting to be noticed (job j-0419).
+        result = subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "restatement_scan.py"), "--check"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_restatement_check_fails_a_planted_tone_sentence(self) -> None:
+        # The reviewer's proof: a tone sentence planted in a copy of crew passed the old scan.
+        # This is the same plant, and --check must fail on it, naming the phrase and the file.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            crew = root / "crew"
+            crew.mkdir()
+            text = CREW.read_text(encoding="utf-8")
+            (crew / "SKILL.md").write_text(
+                text + "\nKeep every answer under 150 words and use no emoji.\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO / "scripts" / "restatement_scan.py"),
+                    "--check",
+                    "--skills",
+                    str(root),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+        self.assertEqual(result.returncode, 1, "the planted tone sentence passed the check")
+        self.assertIn("150 words", result.stdout)
+        self.assertIn("crew", result.stdout)
+
+    def test_the_restatement_check_fails_a_rule_copied_into_a_second_skill(self) -> None:
+        # The other gap --check closes: one sentence in two files, naming both.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("crew", "maker"):
+                (root / name).mkdir()
+            sentence = (
+                "A verifier never records the owner's pass or the merge word, because those "
+                "are his alone to give and to change."
+            )
+            for name in ("crew", "maker"):
+                (root / name / "SKILL.md").write_text(sentence + "\n", encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO / "scripts" / "restatement_scan.py"),
+                    "--check",
+                    "--skills",
+                    str(root),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+        self.assertEqual(result.returncode, 1, "a copied rule passed the check")
+        self.assertIn("crew, maker", result.stdout)
 
     def test_the_restatement_scan_finds_no_rule_doubled_in_one_file(self) -> None:
         # The scan the review used, kept runnable: a paragraph read whole, so a hard
