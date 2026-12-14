@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -149,7 +150,7 @@ class SkillTest(unittest.TestCase):
         # Both examples, so the rule cannot drift into an abstraction.
         self.assertIn("shall I start q-0001 or clear the queue first?", crew)
         good = (
-            "In AI-Playwright, a bug stops a second agent being created in a repo that "
+            "In a repo of ours, a bug stops a second agent being created in a repo that "
             "already has one. The fix is small. Do that first, or clear your other clowder "
             "items first?"
         )
@@ -499,6 +500,72 @@ class SkillTest(unittest.TestCase):
         self.assertIn("is the owner gate in `/skill:crew`", text, "the gate is not pointed at")
         # What a maker does about a conflict is its own sentence, not the rule.
         self.assertIn("A conflict is yours to settle on your branch", text)
+
+    def test_the_shipped_skills_pass_the_restatement_check(self) -> None:
+        # The scan reports; --check fails. A rule copied into a second skill, or a word from
+        # another level, now fails the build instead of waiting to be noticed (job j-0419).
+        result = subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "restatement_scan.py"), "--check"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_restatement_check_fails_a_planted_tone_sentence(self) -> None:
+        # The reviewer's proof: a tone sentence planted in a copy of crew passed the old scan.
+        # This is the same plant, and --check must fail on it, naming the phrase and the file.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            crew = root / "crew"
+            crew.mkdir()
+            text = CREW.read_text(encoding="utf-8")
+            (crew / "SKILL.md").write_text(
+                text + "\nKeep every answer under 150 words and use no emoji.\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO / "scripts" / "restatement_scan.py"),
+                    "--check",
+                    "--skills",
+                    str(root),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+        self.assertEqual(result.returncode, 1, "the planted tone sentence passed the check")
+        self.assertIn("150 words", result.stdout)
+        self.assertIn("crew", result.stdout)
+
+    def test_the_restatement_check_fails_a_rule_copied_into_a_second_skill(self) -> None:
+        # The other gap --check closes: one sentence in two files, naming both.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("crew", "maker"):
+                (root / name).mkdir()
+            sentence = (
+                "A verifier never records the owner's pass or the merge word, because those "
+                "are his alone to give and to change."
+            )
+            for name in ("crew", "maker"):
+                (root / name / "SKILL.md").write_text(sentence + "\n", encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO / "scripts" / "restatement_scan.py"),
+                    "--check",
+                    "--skills",
+                    str(root),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+        self.assertEqual(result.returncode, 1, "a copied rule passed the check")
+        self.assertIn("crew, maker", result.stdout)
 
     def test_the_restatement_scan_finds_no_rule_doubled_in_one_file(self) -> None:
         # The scan the review used, kept runnable: a paragraph read whole, so a hard

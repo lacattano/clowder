@@ -1424,8 +1424,15 @@ read as an abstraction.
 
 Two rules were found stated differently enough to matter, and were left alone rather than
 settled here: whether the reviewer walks the owner through a change or reports back so the front
-door does, and whether a merge needs a word of its own or the pass carries it. Both are the
-owner's to decide, not the tool's.
+door does, and whether a merge needs a word of its own or the pass carries it.
+
+The owner answered both on 2026-12-14. The reviewer walks him when he asks - the walk is offered,
+never required. And a pass carries the merge, so there is nothing to decide at the merge:
+decision 21 holds the record. The third question - which skill wins when two disagree - he
+answered by removing the premise: the levels do not overlap, so there is no tie to break, and the
+precedence order stays in the user-level `AGENTS.md` under "Which file wins". The guard is the
+scan, not a tie-break rule: `scripts/restatement_scan.py --check` fails on a rule shared by two
+skills and on a word from another level.
 
 ### 45. The change summary he reads has three headings, in his words
 

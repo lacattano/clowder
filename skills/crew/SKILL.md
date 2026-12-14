@@ -12,6 +12,9 @@ What is true only on one machine or for one roster lives in a local overlay besi
 workspace - the scope, the multiplexer check, the focus repo, the live roster and the stories
 behind these rules. Read that too. It may add to this floor; it may never weaken it.
 
+The order between these files - which one wins when two disagree - is in the user-level
+`AGENTS.md`, under "Which file wins". Read it there; this skill does not copy it.
+
 ## The model
 
 One harness, several agents, one per pane, each pane on its own model.
@@ -188,7 +191,7 @@ Four rules:
 - **A question must stand on its own**: what it is, what changes for him, and what it costs. Never
   ask him to choose between two handles - that is not a question, it is a lookup.
   - bad - "shall I start q-0001 or clear the queue first?"
-  - good - "In AI-Playwright, a bug stops a second agent being created in a repo that already
+  - good - "In a repo of ours, a bug stops a second agent being created in a repo that already
     has one. The fix is small. Do that first, or clear your other clowder items first?"
 - **Say where it happens.** If an action is his, name the place: this chat, a pull-request page, a
   pane, a file. If it is not his, do not put it in front of him.
@@ -214,8 +217,8 @@ When a change is ready, give it to him in three headings, in his words, three to
 ### Explaining a forced constraint
 
 When a cost he did not expect has a cause - a small server, a key held by someone else, a step he
-must take - the explanation decides whether he can accept it. Five rules, from the TanCat
-licensing round of 2026-11-26, where one explanation worked on the fifth try:
+must take - the explanation decides whether he can accept it. Five rules, from a licensing
+round on 2026-11-26, where one explanation worked on the fifth try:
 
 - **State the constraint in what it can do to him.** "This key can refund your orders", not "it
   is a merchant key". Mechanism answers a question he did not ask.

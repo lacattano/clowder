@@ -203,8 +203,8 @@ narrows the search when a repo has several agents. `--no-create` reports without
 Exit code 3 means a human has to decide: no agent serves that repo, and none was made. When that
 happens, tell the user in one line and name what to start:
 
-> No agent is in cat-tan-trading, and I did not start one: <the reason>. Start one there and I
-> will send the job.
+> No agent is in that repo, and I did not start one: <the reason>. Start one there and I will
+> send the job.
 
 Never send a brief to an agent you did not just see in `clowder agents`. Never make a second
 agent under a name that is already live.
