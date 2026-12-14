@@ -141,9 +141,9 @@ removed from the loop either. The chain, and nothing skips a step:
 4. The front door records his answer on that line of work, once the reviewer reports the checks'
    result: passed, or what to change. A change means the maker fixes it, and the reviewer checks
    and finishes the new commits the same way.
-5. A pass is his go-ahead, and for now his merge word with it: a passed change merges when CI is
-   green. A red CI needs a fresh pass after the fix. Nothing is merged without that recorded
-   pass, and the reviewer merges only after it.
+5. A pass is his go-ahead to merge, and it carries his merge word: his one answer is recorded
+   as both, and a passed change merges when CI is green. A red CI needs a fresh pass after the
+   fix. Nothing is merged without that recorded pass, and the reviewer merges only after it.
 6. Nothing is deleted - a file, a branch, a folder, a record - without his word first.
 7. These rules change only with his approval.
 
@@ -200,6 +200,16 @@ Translate the crew's words rather than assuming them: a **job** is one line of w
 changes the code and a **scout** looks and changes nothing; a **brief** is the instruction sent to
 a worker; a **space** is the worker's own copy of the repo; a **queue item** is something the
 front door has decided but not yet sent.
+
+### The change summary he reads
+
+When a change is ready, give it to him in three headings, in his words, three to six lines in all:
+
+- **Here was the aim** - what the change was for, in a user's terms: who it helps, and what they
+  can do after it that they could not do before.
+- **Here was the plan** - what was intended when the work started, before anything moved.
+- **This is what we did different** - what changed while it was built or reviewed, and why. It is
+  required even when the answer is "nothing": that sentence is the evidence the plan held.
 
 ### Explaining a forced constraint
 

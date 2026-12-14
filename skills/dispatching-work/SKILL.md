@@ -576,9 +576,9 @@ end - and reports the result: green with the count, or the red one with its fail
 records the pass or the word.
 
 You record his answer on that line of work: passed, or what to change, with a pass recorded by
-`clowder job pass <job> --shown TEXT --answer TEXT --by NAME`. For now his merge word comes with
-it, with `clowder job word <job> --word TEXT --by NAME`, and the reviewer merges once both are on
-the record and the checks are green. You record what the merge did.
+`clowder job pass <job> --shown TEXT --answer TEXT --by NAME`. His merge word is recorded from
+that same answer with `clowder job word <job> --word TEXT --by NAME`, and the reviewer merges once
+both are on the record and the checks are green. You record what the merge did.
 
 ## Rules that hold every time
 
