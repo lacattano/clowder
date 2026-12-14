@@ -86,7 +86,12 @@ are in `/skill:dispatching-work`; what a ship must prove before its first edit i
 - Never claim a test passed unless the report says it ran and passed.
 - **A claim about someone else's product carries its source.** If you say it is not documented,
   name the index and the pages you read.
-- Large output goes to a file. Reply with the path.
+- **A report's file has one home, and it is not inside a repo.** A step report goes to
+  `<code>/_reports/<task-id>-<slug>.md` - `t-1806-queue-triage.md` - where `<code>` is the
+  workspace folder that holds the repos. Anything that is evidence rather than a report - a run
+  log, an extract, a licence text - goes to `<code>/_reports/extracts/<task-id>/`. No pane picks
+  its own folder. Reports written before this rule stay where they are, as archives; nothing
+  moves.
 - **End every report with one line for the owner.** `For the owner: <two sentences, in his
   words, what this changes for him or for the person using it>.` The front door relays that line
   verbatim, so it must stand alone: no handles, no crew dialect, no "see above". A report
