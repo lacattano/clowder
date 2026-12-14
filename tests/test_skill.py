@@ -1042,6 +1042,32 @@ class MessageDisciplineTest(unittest.TestCase):
         self.assertIn("in one clause at first use", text)
         self.assertIn("a question stands alone", text)
 
+    def test_a_report_has_one_home_and_one_naming_convention(self) -> None:
+        # The owner, 2026-12-14: "name one as home, maybe make a naming convention because they
+        # picked different ones". Four folders held the same kind of document; the rule lives in
+        # the crew skill, and the front door's skill points at it (job j-0423).
+        crew = self.flat(CREW.read_text(encoding="utf-8"))
+        self.assertIn("A report's file has one home, and it is not inside a repo", crew)
+        self.assertIn("<code>/_reports/<task-id>-<slug>.md", crew)
+        self.assertIn("t-1806-queue-triage.md", crew)
+        self.assertIn("<code>/_reports/extracts/<task-id>/", crew)
+        self.assertIn("No pane picks its own folder", crew)
+        self.assertIn("nothing moves.", crew)
+        self.assertIn("as archives", crew)
+
+        # The path is named once. The front door's skill points at the rule and names the path
+        # for a brief; it must not carry a second definition of where reports go.
+        front = self.flat(read_skill())
+        self.assertIn("A worker's answer file has one home, set in `/skill:crew`", front)
+        self.assertNotIn("No pane picks its own folder", front, "the rule was copied")
+        for path in (CREW, SKILL, REVIEWING, MAKER, RESEARCHER):
+            text = self.flat(path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                text.count("No pane picks its own folder"),
+                1 if path is CREW else 0,
+                f"the report-home rule is not single-homed in {path.parent.name}",
+            )
+
     def test_the_record_is_the_files_that_exist_and_the_chat_is_not_one(self) -> None:
         # Defect d-0040: the first wording named "one state file per day ... never appended",
         # and no command wrote or read such a file - a rule about a trustworthy record that
@@ -1101,8 +1127,10 @@ class MessageDisciplineTest(unittest.TestCase):
         # 603. It came down by seventeen for the one-home rule (job j-0415): the three writing
         # rules moved to the crew skill whole, with their two worked examples, and the
         # reviewer's seat rules are pointed at instead of copied, while main's reopen bullet
-        # stayed. A cap is the file's real length now, not a ceiling it once reached.
-        self.assertLessEqual(len(read_skill().splitlines()), 586)
+        # stayed. A cap is the file's real length now, not a ceiling it once reached. It moved
+        # by two for the report's home (job j-0423): the one place a worker's answer file goes,
+        # pointed at from here rather than defined twice.
+        self.assertLessEqual(len(read_skill().splitlines()), 588)
 
 
 class AsciiTest(unittest.TestCase):

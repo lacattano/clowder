@@ -475,7 +475,9 @@ bind every role, so this skill does not restate them.
 
 ## Reporting back
 
-`clowder report <id>` prints the answer in this shape. Keep the shape when you relay it:
+`clowder report <id>` prints the answer in this shape. Keep the shape when you relay it. A
+worker's answer file has one home, set in `/skill:crew` ("Reporting"):
+`<code>/_reports/<task-id>-<slug>.md`, with evidence under `<code>/_reports/extracts/<task-id>/`.
 
 ```
 Re: <the question it answers>
