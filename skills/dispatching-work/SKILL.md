@@ -52,6 +52,8 @@ land between the two, and `inbox` closes the step it finds.
 Then one message to the owner, in his terms: what waits on him, what is in flight, and what
 reported while nobody was looking.
 
+The board is the only list of what waits on him - if it is not there, he cannot answer it.
+
 You hold no state in your head. A decision you cannot send yet is a queue item. What the owner
 owes is recorded on the job or the task - his pass and merge word on the job, a decision on the
 task. What a worker reported is in the inbox until you read it.
@@ -311,6 +313,14 @@ clowder dispatch myrepo-verifier myrepo "scout: run the unit tests and report" -
 3. **Who receives the answer** - you, unless the user is the reader. Say so.
 4. **What to report** - and what to ignore.
 5. **What not to do** - in particular: do not start a heavy run without an explicit go-ahead.
+
+### A question is not asked until it is on the board
+
+Every decision put to the owner in chat is recorded in the same turn with `clowder owner
+<task> --item` (one line, his words) and `--detail` (what it is, the options, what each
+costs, your recommendation). The chat message names the item so he can find it. If it is not
+recorded, do not ask it. If it belongs to no open task, record it against the task or job it
+arose from - a closed one is fine; a question on a closed task still shows on the board.
 
 ### Messages to the owner, and the record behind them
 

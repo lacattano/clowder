@@ -232,6 +232,34 @@ class SkillTest(unittest.TestCase):
             )
         self.assertIn("no state in your head", text)
 
+    def test_a_question_is_not_asked_until_it_is_on_the_board(self) -> None:
+        # The owner, 2026-12-15: decisions put to him in chat did not reach the board,
+        # so he missed them. Asking and recording are one act (job t-1894).
+        text = " ".join(read_skill().split())
+        self.assertIn("A question is not asked until it is on the board", text)
+        self.assertIn(
+            "Every decision put to the owner in chat is recorded in the same turn", text
+        )
+        self.assertIn("`clowder owner <task> --item` (one line, his words)", text)
+        self.assertIn(
+            "`--detail` (what it is, the options, what each costs, your recommendation)", text
+        )
+        self.assertIn("The chat message names the item so he can find it.", text)
+        self.assertIn("If it is not recorded, do not ask it.", text)
+        self.assertIn(
+            "If it belongs to no open task, record it against the task or job it arose "
+            "from - a closed one is fine; a question on a closed task still shows on the "
+            "board.",
+            text,
+        )
+        skill = read_skill()
+        start = skill.split("## Starting after a refresh", 1)[1].split(chr(10) + "## ", 1)[0]
+        self.assertIn(
+            "The board is the only list of what waits on him - if it is not there, he "
+            "cannot answer it.",
+            " ".join(start.split()),
+        )
+
     def test_the_shipped_skills_point_at_the_crew_skill(self) -> None:
         # The generic rules ship as a skill. A shipped skill must never point at a
         # local file: on a fresh install there is no such file, so the pointer
@@ -1129,8 +1157,10 @@ class MessageDisciplineTest(unittest.TestCase):
         # reviewer's seat rules are pointed at instead of copied, while main's reopen bullet
         # stayed. A cap is the file's real length now, not a ceiling it once reached. It moved
         # by two for the report's home (job j-0423): the one place a worker's answer file goes,
-        # pointed at from here rather than defined twice.
-        self.assertLessEqual(len(read_skill().splitlines()), 588)
+        # pointed at from here rather than defined twice. It moved by ten for questions on the
+        # board (job t-1894): a question and its record are one act, the closed-task fallback,
+        # and the start routine's line that the board is the only list of what waits on him.
+        self.assertLessEqual(len(read_skill().splitlines()), 598)
 
 
 class AsciiTest(unittest.TestCase):
