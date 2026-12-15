@@ -319,8 +319,8 @@ clowder dispatch myrepo-verifier myrepo "scout: run the unit tests and report" -
 Every decision put to the owner in chat is recorded in the same turn with `clowder owner
 <task> --item` (one line, his words) and `--detail` (what it is, the options, what each
 costs, your recommendation). The chat message names the item so he can find it. If it is not
-recorded, do not ask it. If it belongs to no open task, record it against the task or job it
-arose from - a closed one is fine; a question on a closed task still shows on the board.
+recorded, do not ask it. If it belongs to no open task, record it against the task it arose
+from - a closed one is fine; a question on a closed task still shows on the board.
 
 ### Messages to the owner, and the record behind them
 

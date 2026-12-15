@@ -247,7 +247,7 @@ class SkillTest(unittest.TestCase):
         self.assertIn("The chat message names the item so he can find it.", text)
         self.assertIn("If it is not recorded, do not ask it.", text)
         self.assertIn(
-            "If it belongs to no open task, record it against the task or job it arose "
+            "If it belongs to no open task, record it against the task it arose "
             "from - a closed one is fine; a question on a closed task still shows on the "
             "board.",
             text,
