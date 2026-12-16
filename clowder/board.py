@@ -15,6 +15,8 @@ is the whole set, so no section can drift without the others being checked:
     Waiting on you    newest first - the question he has just been asked is the one
                       he is looking for. Each line names the change it is about, so
                       his reply survives the order changing under him.
+    Dependency PRs   oldest first - the red dependency bump that has waited longest
+                      is the one most likely to be missed.
     Running now       newest first - the step that just started is the one he wants
                       to know about.
     Queued            oldest first - the item that has waited longest is the one the
@@ -46,6 +48,7 @@ from pathlib import Path
 from . import owner as owner_mod
 from .box import COST_NONE, cost_of
 from .defects import Defect, short_date
+from .dependencies import DependencyReport
 from .report import format_cost, format_tokens
 from .state import (
     FAILED,
@@ -614,6 +617,10 @@ class BoardData:
     # line read - only `clowder catchup` does that.
     catchup: list[str] = field(default_factory=list)
     catchup_note: str | None = None
+    # Open Dependabot pull requests, read once by the builder for this draw. The
+    # renderer never asks GitHub itself, so a draw pays for one read and no section
+    # can trigger a second. None means the builder did not read GitHub.
+    dependency_prs: DependencyReport | None = None
 
 
 def _e(value: object) -> str:
@@ -777,6 +784,41 @@ def _owner_row_key(item: owner_mod.Waiting) -> str:
     request number, so an opened row stays open through a rename.
     """
     return f"{item.kind}:{item.id}"
+
+
+def dependency_pull_requests(data: BoardData) -> tuple[int | None, str]:
+    """The board's dependency pull request line: count and inner HTML.
+
+    This is where red dependency bumps stay visible without anyone remembering to
+    check GitHub. Oldest first is the report's own order. When GitHub could not be
+    read the one sentence says so; the section is never silently blank.
+    """
+    report = data.dependency_prs
+    if report is None:
+        return None, _nothing("Dependency pull requests were not read for this draw.")
+    if report.error:
+        return None, _nothing(report.error)
+    if not report.pull_requests:
+        inner = _nothing("No open dependency pull requests.")
+        if report.note:
+            inner += _nothing(report.note)
+        return 0, inner
+    lines: list[str] = []
+    for pr in report.pull_requests:
+        if pr.failing_check:
+            check = (
+                f"<span class='pill bad'>{_e(pr.failing_check)}</span> failing, "
+                f"red for {_e(pr.red_age())}"
+            )
+        else:
+            check = "<span class='why'>no check is failing</span>"
+        lines.append(
+            f"<li><b>PR #{_e(pr.number)}</b> in {_e(pr.repo)} - "
+            f"{_e(_clip(pr.title, 140))} - {check}</li>"
+        )
+    if report.note:
+        lines.append(f"<li><span class='why'>{_e(report.note)}</span></li>")
+    return report.count, "<ul>" + "".join(lines) + "</ul>"
 
 
 def waiting_on_you(data: BoardData) -> list[str]:
@@ -1622,6 +1664,7 @@ def render_board(
     worker = waiting_for_worker(data)
     since = to_epoch(data.last_looked)
     changed = changed_for_owner(data, since=since)
+    dependency_count, dependency_html = dependency_pull_requests(data)
 
     # What waits on him. He acts on this and nothing else, so it is first, it is warm,
     # and when it is empty it says so in one line.
@@ -1829,6 +1872,7 @@ def render_board(
  data-refresh="{REFRESH_SECONDS}" data-stale="{STALE_MINUTES}">{updated_html}</p>
 <p class="meta" id="drawn">{drawn_html}</p>
 {_section("Waiting on you", len(for_you), needs_html, css="needs", ident="needs")}
+{_section("Dependency pull requests", dependency_count, dependency_html, ident="dependencies")}
 {_section("Running now", len(running), running_html, ident="running")}
 {_section("Queued", len(queue), queue_html, ident="queued")}
 {_section("Finished in the last 24 hours", len(recent), recent_html, ident="finished")}
