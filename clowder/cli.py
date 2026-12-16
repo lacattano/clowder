@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import re
 import shlex
+import shutil
 import sys
 import time
 import webbrowser
@@ -22,6 +24,7 @@ from pathlib import Path
 
 from . import __version__, audit, box, gitcmd, liveboard, load, toolset
 from . import catchup as catchup_mod
+from . import dependencies as dependencies_mod
 from . import handover as handover_doc
 from . import owner as owner_mod
 from .board import BoardAgent, BoardData, open_tasks, stamp_of, write_board
@@ -1949,6 +1952,8 @@ def cmd_inbox(args: argparse.Namespace) -> int:
     found += _reported_since_look(store, roster)
 
     if args.json:
+        report = _dependency_report(config, store)
+        dependency = dependencies_mod.report_dict(report)
         _emit_json(
             {
                 "reported": [
@@ -1966,37 +1971,51 @@ def cmd_inbox(args: argparse.Namespace) -> int:
                 "could_not_close": [
                     {"id": task.id, "job": task.job, "reason": why} for task, why in refused
                 ],
+                "dependency_prs": dependency["pull_requests"],
+                "dependency_prs_count": dependency["count"],
+                "dependency_prs_error": dependency["error"],
+                "dependency_prs_note": dependency["note"],
             }
         )
         return 0
 
     if not found:
         print("nothing has reported since you last looked")
-        return 0
+    else:
+        rows = [["ID", "AGENT", "REPO", "AGE", "ANSWER"]]
+        for task, answer in found:
+            first = next((line for line in answer.splitlines() if line.strip()), answer)
+            rows.append(
+                [
+                    task.id,
+                    task.agent,
+                    _clip(task.repo, 22),
+                    human_age(task.age_seconds),
+                    _clip(first.strip(), 50),
+                ]
+            )
+        print(_column(rows))
+        if just_closed:
+            print(
+                f"\n{len(just_closed)} step(s) closed on their report, so their jobs are "
+                "free for the next step"
+            )
+        if refused:
+            print(f"\n{len(refused)} step(s) reported and could not be closed:")
+            for task, why in refused:
+                print(f"{INDENT}{task.id} stays {task.status}. {why}")
+        print(f"\n{len(found)} step(s) have reported. Read one with: {PROGRAM} report <id>")
 
-    rows = [["ID", "AGENT", "REPO", "AGE", "ANSWER"]]
-    for task, answer in found:
-        first = next((line for line in answer.splitlines() if line.strip()), answer)
-        rows.append(
-            [
-                task.id,
-                task.agent,
-                _clip(task.repo, 22),
-                human_age(task.age_seconds),
-                _clip(first.strip(), 50),
-            ]
-        )
-    print(_column(rows))
-    if just_closed:
-        print(
-            f"\n{len(just_closed)} step(s) closed on their report, so their jobs are "
-            "free for the next step"
-        )
-    if refused:
-        print(f"\n{len(refused)} step(s) reported and could not be closed:")
-        for task, why in refused:
-            print(f"{INDENT}{task.id} stays {task.status}. {why}")
-    print(f"\n{len(found)} step(s) have reported. Read one with: {PROGRAM} report <id>")
+    report = _dependency_report(config, store)
+    print()
+    lines = dependencies_mod.report_lines(report)
+    if report.error or not report.pull_requests:
+        for line in lines:
+            print(line)
+    else:
+        print(f"Open dependency pull requests ({report.count}), oldest first:")
+        for line in lines:
+            print(f"{INDENT}{line}")
     return 0
 
 
@@ -5454,6 +5473,89 @@ def _job_state_word(job: Job, tasks: list[Task]) -> str:
     return state
 
 
+def _dependency_repos(config: Config, store: StateStore) -> list[tuple[str, Path]]:
+    """The repos the crew serves, named for display and deduplicated by folder.
+
+    Repos are the configured [repos] plus every repo a job or step records. The
+    list is stable within a command and is what the cached GitHub read is keyed by.
+    """
+    pairs: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+
+    def add(name: str, raw: object) -> None:
+        if not raw:
+            return
+        path = Path(str(raw)).expanduser()
+        if not path.is_dir():
+            return
+        key = os.path.normcase(str(path.resolve()))
+        if key in seen:
+            return
+        seen.add(key)
+        pairs.append((name or path.name, path))
+
+    for name, path in sorted(config.repos.items()):
+        add(name, path)
+    for job in store.all_jobs():
+        add(job.repo, job.repo_path)
+    for task in store.all():
+        add(task.repo, task.repo_path)
+    return pairs
+
+
+# Repos that already answered "no GitHub remote" in this process. A real CLI
+# command is one process and reads once; an embedded caller or the test suite runs
+# many commands in one process, and asking the same non-GitHub checkout every time
+# would pay a process for an answer that cannot change while the checkout and gh
+# stay the same. The key includes both, so a changed checkout or a different gh
+# is read again.
+_NO_GITHUB_REMOTE: set[tuple[str, tuple[tuple[str, str, str], ...]]] = set()
+
+
+def _repo_stamp(path: Path) -> str:
+    """A cheap stamp for the git config that would carry a remote change."""
+    dotgit = path / ".git"
+    target = dotgit / "config" if dotgit.is_dir() else dotgit
+    try:
+        return str(target.stat().st_mtime_ns)
+    except OSError:
+        return ""
+
+
+def _dependency_key(
+    pairs: Sequence[tuple[str, Path]],
+) -> tuple[str, tuple[tuple[str, str, str], ...]]:
+    repos = tuple((name, str(path), _repo_stamp(path)) for name, path in pairs)
+    return shutil.which("gh") or "", repos
+
+
+def _dependency_report(config: Config, store: StateStore) -> dependencies_mod.DependencyReport:
+    """The GitHub read, cached for this draw and once per command.
+
+    One StateStore lives for one command, so caching the result on the store means
+    a state save and the board draw that follows in the same command read GitHub
+    once, not once per section. A new draw starts with a new store and reads again.
+    """
+    pairs = _dependency_repos(config, store)
+    key = _dependency_key(pairs)
+    if key in _NO_GITHUB_REMOTE:
+        return dependencies_mod.unavailable("no repo with a GitHub remote is available")
+    cache = store.__dict__.get("_dependency_reports")
+    if not isinstance(cache, dict):
+        cache = {}
+        store.__dict__["_dependency_reports"] = cache
+    if key in cache:
+        return cache[key]
+    try:
+        report = dependencies_mod.read_open({name: path for name, path in pairs})
+    except Exception as exc:  # the board must draw even if a reader surprises it
+        report = dependencies_mod.unavailable(str(exc))
+    if report.error and "no GitHub remote" in report.error:
+        _NO_GITHUB_REMOTE.add(key)
+    cache[key] = report
+    return report
+
+
 def _board_data(
     config: Config,
     store: StateStore,
@@ -5483,6 +5585,7 @@ def _board_data(
         agents=agents,
         live_ok=live_ok,
         note=note,
+        dependency_prs=_dependency_report(config, store),
     )
 
 
@@ -5503,6 +5606,10 @@ def cmd_board(args: argparse.Namespace) -> int:
         _warn_unreadable_record(data.defects_note)
 
     if args.json:
+        report = data.dependency_prs or dependencies_mod.DependencyReport(
+            error="Dependency pull requests were not read for this draw."
+        )
+        dependency = dependencies_mod.report_dict(report)
         _emit_json(
             {
                 "board": str(written),
@@ -5515,6 +5622,9 @@ def cmd_board(args: argparse.Namespace) -> int:
                 "stranded": sorted(data.stranded),
                 "risk_notes": data.risk_notes,
                 "defects_error": data.defects_note,
+                "dependency_prs": dependency["pull_requests"],
+                "dependency_prs_error": dependency["error"],
+                "dependency_prs_note": dependency["note"],
             }
         )
         return RECORD_UNREADABLE if data.defects_note else 0
