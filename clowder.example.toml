@@ -55,6 +55,7 @@ marker = true
 # Leave both out and dispatch types under the input-box guard instead.
 # send_argv = ["remote-pi", "mesh", "send", "{agent}", "{brief}"]
 # peers_argv = ["remote-pi", "peers"]
+# read_argv = ["remote-pi", "mesh", "read", "{agent}"]   # optional ready-handshake read
 
 [worktree]
 # A space per agent: <repo>/.worktrees/<agent>. A free space has no branch name on

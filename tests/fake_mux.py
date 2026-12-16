@@ -42,8 +42,10 @@ behaves like the real thing, so a created agent appears on the next list.
     CLOWDER_FAKE_RESET_PROVIDER / _MODEL / _THINKING  the model a reset lands on
     CLOWDER_FAKE_INPUT        the text left in the agent's input box (default empty)
     CLOWDER_FAKE_INPUT_FAIL   "1" makes `agent read` fail, so the box cannot be read
-    CLOWDER_FAKE_BUS          "joined" makes the bus answer peers and send; else it is off
+    CLOWDER_FAKE_BUS          "joined" makes the bus answer peers, send and read; else it is off
     CLOWDER_FAKE_BUS_SEND_FAIL  "1" makes a joined bus refuse the send
+    CLOWDER_FAKE_NO_ACK       "1" makes a joined bus read return no acknowledgement
+    CLOWDER_FAKE_NO_SESSION   "1" makes agent start leave the session file absent
 """
 
 from __future__ import annotations
@@ -334,6 +336,16 @@ def main(argv: list[str]) -> int:
         text = argv[3] if len(argv) > 3 else ""
         return _emit({"ok": True, "bus": True, "target": target, "chars": len(text)})
 
+    if argv[:2] == ["bus", "read"]:
+        if not _bus_joined():
+            return _fail("bus_offline", "no agent bus session is active")
+        if os.environ.get("CLOWDER_FAKE_NO_ACK") == "1":
+            print("")
+            return 0
+        target = argv[2] if len(argv) > 2 and not argv[2].startswith("-") else ""
+        print(f"ready {target}".strip())
+        return 0
+
     if argv[:2] == ["agent", "send-keys"]:
         if _state_path() is None:
             return _fail("no_state", "the fake has no state file to record keys in", 6)
@@ -428,6 +440,8 @@ def main(argv: list[str]) -> int:
         assert isinstance(workspaces, dict)
         session_dir = os.environ.get("CLOWDER_FAKE_SESSION_DIR")
         session_file = str(Path(session_dir) / f"{name}.jsonl") if session_dir else ""
+        if session_file and os.environ.get("CLOWDER_FAKE_NO_SESSION") != "1":
+            _write_fresh_session(Path(session_file), cwd)
         agent = {
             "name": name,
             "pane_id": pane_id,

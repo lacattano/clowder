@@ -36,6 +36,7 @@ KNOWN_KEYS = {
     "queued",
     "seen",
     "catchup_at",
+    "agents",
 }
 
 DISPATCHED = "dispatched"
@@ -543,6 +544,8 @@ class StateStore:
         self._tasks: dict[str, Task] = {}
         self._jobs: dict[str, Job] = {}
         self._queued: dict[str, Queued] = {}
+        # Agent readiness records, keyed by the live agent name.
+        self._agents: dict[str, dict[str, object]] = {}
         # What the owner has already been shown: item key -> the moment it carried when
         # it was read. `catchup` writes it; every view reads it. It lives in this file
         # because the record is one file, and a second store is a second truth.
@@ -559,6 +562,7 @@ class StateStore:
         self._base_tasks: dict[str, dict[str, object]] = {}
         self._base_jobs: dict[str, dict[str, object]] = {}
         self._base_queued: dict[str, dict[str, object]] = {}
+        self._base_agents: dict[str, dict[str, object]] = {}
         self._thread_lock = threading.Lock()
         # True while `reserved()` holds the file lock, so a save inside that block
         # writes without taking it a second time.
@@ -609,6 +613,12 @@ class StateStore:
             str(key): Queued.from_dict(self._record(record, key, "queued item"))
             for key, record in self._records(raw, "queued").items()
         }
+        agents = raw.get("agents", {})
+        self._agents = (
+            {str(key): dict(value) for key, value in agents.items() if isinstance(value, dict)}
+            if isinstance(agents, dict)
+            else {}
+        )
         # A field this code does not know is a later copy's business. Say which one
         # was skipped, once, instead of refusing the whole file.
         for key, job in self._jobs.items():
@@ -661,6 +671,7 @@ class StateStore:
         self._base_tasks = {key: task.to_dict() for key, task in self._tasks.items()}
         self._base_jobs = {key: job.to_dict() for key, job in self._jobs.items()}
         self._base_queued = {key: item.to_dict() for key, item in self._queued.items()}
+        self._base_agents = {key: dict(value) for key, value in self._agents.items()}
 
     def _note_extra(self, label: str, key: object, extra: dict[str, object]) -> None:
         """One line for a field this code does not know, so the reader can tell."""
@@ -739,6 +750,7 @@ class StateStore:
         self._tasks.clear()
         self._jobs.clear()
         self._queued.clear()
+        self._agents.clear()
         self._seen.clear()
         self._catchup_at = None
         self._extras.clear()
@@ -760,6 +772,7 @@ class StateStore:
             "tasks": {tid: task.to_dict() for tid, task in self._tasks.items()},
             "jobs": {jid: job.to_dict() for jid, job in self._jobs.items()},
             "queued": {qid: item.to_dict() for qid, item in self._queued.items()},
+            "agents": {key: dict(value) for key, value in self._agents.items()},
             "seen": dict(self._seen),
             "catchup_at": self._catchup_at,
         }
@@ -824,6 +837,7 @@ class StateStore:
             self._records(raw, "queued"),
             Queued.from_dict,
         )
+        self._agents = self._merge_agents(raw)
         self._seq = max(self._seq, self._int_field(raw, "seq"))
         self._job_seq = max(self._job_seq, self._int_field(raw, "job_seq"))
         self._queue_seq = max(self._queue_seq, self._int_field(raw, "queue_seq"))
@@ -881,6 +895,53 @@ class StateStore:
             f"{self.path}: {label} {key} was changed by another command; "
             "refusing a stale save. Re-run the command on the current file."
         )
+
+    def _merge_agents(self, raw: dict[str, object]) -> dict[str, dict[str, object]]:
+        disk = raw.get("agents", {})
+        if not isinstance(disk, dict):
+            return dict(self._agents)
+        disk_agents = {
+            str(key): dict(value) for key, value in disk.items() if isinstance(value, dict)
+        }
+        merged: dict[str, dict[str, object]] = {}
+        for key, record in disk_agents.items():
+            now = self._agents.get(key)
+            was = self._base_agents.get(key)
+            if now is None:
+                if was is not None and was != record:
+                    raise self._clash("agent", key)
+                if was is None:
+                    merged[key] = record
+                continue
+            if was is not None and now == was:
+                merged[key] = record
+            elif was == record:
+                merged[key] = now
+            elif now == record:
+                merged[key] = now
+            else:
+                raise self._clash("agent", key)
+        for key, record in self._agents.items():
+            if key not in disk_agents:
+                merged[key] = record
+        return merged
+
+    # -- agents ------------------------------------------------------------
+
+    def agent_record(self, name: str) -> dict[str, object] | None:
+        """The readiness record for one live agent name, or None if never recorded."""
+        self.load()
+        record = self._agents.get(name)
+        return dict(record) if record is not None else None
+
+    def set_agent_record(self, name: str, record: dict[str, object]) -> None:
+        """Record an agent's readiness. Caller saves."""
+        self.load()
+        self._agents[name] = dict(record)
+
+    def all_agent_records(self) -> dict[str, dict[str, object]]:
+        self.load()
+        return {name: dict(record) for name, record in self._agents.items()}
 
     # -- tasks -------------------------------------------------------------
 
@@ -1067,6 +1128,10 @@ class StateStore:
         """
         self.load()
         changed = {"tasks": 0, "jobs": 0, "queued": 0, "worktrees": 0}
+        if old in self._agents:
+            record = dict(self._agents.pop(old))
+            record["name"] = new
+            self._agents[new] = record
         repoint = old_path is not None and new_path is not None
         for task in self._tasks.values():
             if task.agent == old:

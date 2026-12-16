@@ -31,6 +31,9 @@ class BusDispatchTest(unittest.TestCase):
         self.state = self.root / "state.json"
         self.config = self.root / "clowder.config.toml"
         self.log = self.root / "calls.jsonl"
+        self.session_file = self.root / "sessions" / "maker.jsonl"
+        self.session_file.parent.mkdir(parents=True, exist_ok=True)
+        self.session_file.write_text("", encoding="utf-8")
 
     # -- harness -----------------------------------------------------------
 
@@ -63,6 +66,7 @@ class BusDispatchTest(unittest.TestCase):
         base: dict[str, object] = {
             "CLOWDER_FAKE_CWD": str(self.repo),
             "CLOWDER_FAKE_LOG": str(self.log),
+            "CLOWDER_FAKE_SESSION": str(self.session_file),
         }
         base.update(env or {})
         return self.cli("dispatch", *args, env=base)
@@ -201,7 +205,7 @@ class BusDispatchTest(unittest.TestCase):
         self.write_config()
         state = self.root / "mux-state.json"
         sessions = self.root / "sessions"
-        sessions.mkdir()
+        sessions.mkdir(exist_ok=True)
         session = sessions / "maker.jsonl"
         session.write_text("", encoding="utf-8")
         write_fake_state(

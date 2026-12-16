@@ -149,6 +149,14 @@ class LoadConfigTest(unittest.TestCase):
         )
         self.assertEqual(config.bus_peers_argv, ("remote-pi", "peers"))
 
+    def test_bus_read_argv_can_be_set(self) -> None:
+        path = write_config(
+            self.root / "bus-read.toml",
+            bus={"read_argv": ["remote-pi", "mesh", "read", "{agent}"]},
+        )
+        config = load_config(path)
+        self.assertEqual(config.bus_read_argv, ("remote-pi", "mesh", "read", "{agent}"))
+
     def test_bus_argv_must_be_strings(self) -> None:
         path = write_config(self.root / "odd-bus.toml", bus={"send_argv": [1, 2]})
         with self.assertRaises(ConfigError) as caught:
