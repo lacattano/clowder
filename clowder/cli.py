@@ -28,7 +28,7 @@ from . import dependencies as dependencies_mod
 from . import handover as handover_doc
 from . import owner as owner_mod
 from .board import BoardAgent, BoardData, open_tasks, stamp_of, write_board
-from .config import BUILT_DELIVERY_MODES, Config, load_config
+from .config import BUILT_DELIVERY_MODES, Config, find_config_file, load_config
 from .defects import (
     ACCEPTED,
     FIXED,
@@ -5655,8 +5655,33 @@ def cmd_board(args: argparse.Namespace) -> int:
     if args.live and not data.live_ok and data.note:
         print(f"{PROGRAM}: note: {data.note}", file=sys.stderr)
     if args.open:
-        webbrowser.open(written.resolve().as_uri())
+        if os.environ.get("CLOWDER_NO_BROWSER"):
+            print("CLOWDER_NO_BROWSER is set - not opening a browser")
+        elif _scratch_board_state(config, store):
+            print("scratch state - not opening a browser")
+        else:
+            webbrowser.open(written.resolve().as_uri())
     return RECORD_UNREADABLE if data.defects_note else 0
+
+
+def _same_path(left: Path | None, right: Path | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    return left.expanduser().resolve() == right.expanduser().resolve()
+
+
+def _scratch_board_state(config: Config, store: StateStore) -> bool:
+    """True when --open is aimed at a scratch state or a non-default config.
+
+    Only the machine's configured board may launch a browser: a state named
+    outside the config, an environment override, or a config other than the
+    one default discovery finds is scratch, and its page path is printed instead.
+    """
+    if not _same_path(store.path, config.state_path):
+        return True
+    if os.environ.get("CLOWDER_STATE") or os.environ.get("CLOWDER_CONFIG"):
+        return True
+    return not _same_path(config.source, find_config_file())
 
 
 def _board_agents(config: Config, timeout_s: float = 15.0):

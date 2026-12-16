@@ -45,6 +45,7 @@ from tests.support import (
     clean_env,
     default_usage,
     make_mux_launcher,
+    working_dir,
     write_config,
     write_fake_state,
     write_session,
@@ -6889,6 +6890,62 @@ class CliTest(unittest.TestCase):
             code, _, err = self.cli("board", env=self.fake_env())
             self.assertEqual(code, 0, err)
         self.assertEqual(StateStore(self.state).catchup_at, looked, "a draw is not a look")
+
+    def test_a_scratch_board_never_opens_a_browser(self) -> None:
+        # The owner got Firefox profile-missing dialogs from scratch board.html files
+        # opened through --open. Only the configured board may launch a browser.
+        home = self.root / "home"
+        home.mkdir()
+        write_config(
+            home / "clowder.config.toml",
+            workspace={"root": str(self.workspace)},
+            mux={"bin": str(self.launcher)},
+            sessions={"root": str(self.root / "sessions")},
+            state={"path": str(self.state)},
+        )
+        empty = self.root / "empty"
+        empty.mkdir()
+
+        def run(*args: str, extra_env: dict[str, object] | None = None):
+            out, err = io.StringIO(), io.StringIO()
+            env = {**self.fake_env(), **(extra_env or {})}
+            with (
+                clean_env(CLOWDER_HOME=str(home), **env),
+                working_dir(empty),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+                mock.patch.object(cli.webbrowser, "open") as opened,
+            ):
+                code = cli.main(["board", "--open", *args])
+            return code, out.getvalue(), err.getvalue(), opened
+
+        # The configured state with the default config opens, exactly as before.
+        code, out, err, opened = run()
+        self.assertEqual(code, 0, err)
+        opened.assert_called_once()
+        self.assertNotIn("not opening a browser", out)
+
+        # A scratch state in a temp dir prints the page path and a note instead.
+        scratch_dir = self.root / "scratch"
+        scratch_dir.mkdir()
+        code, out, err, opened = run("--state", str(scratch_dir / "state.json"))
+        self.assertEqual(code, 0, err)
+        opened.assert_not_called()
+        self.assertIn(str(scratch_dir / "board.html"), out)
+        self.assertIn("scratch state - not opening a browser", out)
+
+        # CLOWDER_NO_BROWSER suppresses opening in every case.
+        code, out, err, opened = run(extra_env={"CLOWDER_NO_BROWSER": "1"})
+        self.assertEqual(code, 0, err)
+        opened.assert_not_called()
+        self.assertIn("CLOWDER_NO_BROWSER is set - not opening a browser", out)
+
+    def test_a_non_default_config_does_not_open_a_browser(self) -> None:
+        with mock.patch.object(cli.webbrowser, "open") as opened:
+            code, out, err = self.cli("board", "--open", env=self.fake_env())
+        self.assertEqual(code, 0, err)
+        opened.assert_not_called()
+        self.assertIn("scratch state - not opening a browser", out)
 
     def test_the_front_door_can_record_a_page_it_relayed(self) -> None:
         # One command, no browser and no daemon: the front door says the owner has
