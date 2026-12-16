@@ -26,6 +26,7 @@ from . import catchup as catchup_mod
 from . import handover as handover_doc
 from .board import BoardAgent, BoardData, now_stamp, stamp_of
 from .defects import DefectStore, read_defects
+from .dependencies import DependencyReport
 from .state import Job, StateStore, Task
 from .timeutil import now_iso
 
@@ -186,6 +187,7 @@ def build(
     agents: list[BoardAgent] | None = None,
     live_ok: bool = False,
     note: str | None = None,
+    dependency_prs: DependencyReport | None = None,
 ) -> BoardData:
     """Everything the page is drawn from, read from the record now.
 
@@ -279,4 +281,5 @@ def build(
             defect for defect in defect_entries if defect.needs_action(open_job_ids)
         ],
         defects_note=defects_note,
+        dependency_prs=dependency_prs,
     )
