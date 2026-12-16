@@ -52,10 +52,13 @@ marker = true
 # bus send never touches the input box, so it cannot collide with the owner.
 # `send_argv` is a complete argv with {agent} and {brief}; `peers_argv` lists
 # the joined peers, and its output is matched to the target's folder and name.
-# Leave both out and dispatch types under the input-box guard instead.
+# `read_argv` is the optional ready-handshake read: when set, a new agent is not
+# ready until a one-line acknowledgement from it appears in this command's output
+# for {agent}; without it, readiness falls back to the session file and a readable
+# input box. Leave both out and dispatch types under the input-box guard instead.
 # send_argv = ["remote-pi", "mesh", "send", "{agent}", "{brief}"]
 # peers_argv = ["remote-pi", "peers"]
-# read_argv = ["remote-pi", "mesh", "read", "{agent}"]   # optional ready-handshake read
+# read_argv = ["remote-pi", "mesh", "read", "{agent}"]
 
 [worktree]
 # A space per agent: <repo>/.worktrees/<agent>. A free space has no branch name on

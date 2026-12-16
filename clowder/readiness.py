@@ -10,6 +10,8 @@ appears and the pane's input box becomes readable.
 
 from __future__ import annotations
 
+import json
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,12 +23,20 @@ from .mux import AgentInfo, Mux
 DEFAULT_TIMEOUT_S = 30.0
 POLL_S = 0.1
 
-ACK_WORDS = ("ready", "ack", "acknowledged", "loaded", "ok")
+ACK_WORDS = ("ready", "ack", "acknowledged", "loaded")
 BAD_ACK_WORDS = (
     "no messages",
+    "no new messages",
+    "0 new messages",
+    "inbox empty",
+    "empty inbox",
     "not in a session",
     "mesh offline",
     "not joined",
+    "not ready",
+    "no acknowledgement",
+    "no acknowledgment",
+    "no ack",
     "error",
     "failed",
     "denied",
@@ -50,7 +60,9 @@ class HandshakeResult:
     def ready_line(self) -> str:
         if self.ready:
             if self.mode == "bus":
-                return "session up, role skill loaded, on the bus"
+                if self.session_up:
+                    return "session up, role skill loaded, on the bus"
+                return "role skill loaded, on the bus; session file not seen"
             return "session up, role skill sent; no bus configured so not checked on the bus"
         return self.why or "the readiness check did not pass"
 
@@ -58,6 +70,8 @@ class HandshakeResult:
 def not_ready_line(name: str, why: str | None) -> str:
     """The one dispatch-facing sentence for an agent that is not ready."""
     detail = " ".join((why or "").split())
+    if detail:
+        detail = detail[:1].upper() + detail[1:]
     if detail and not detail.endswith("."):
         detail += "."
     base = f"agent {name} is not ready yet (no session / not on the bus)"
@@ -80,37 +94,90 @@ def skill_prompt(agent_name: str, skill: str | None, *, bus: bool) -> str:
     else:
         line = "You are starting a new crew pane."
     if bus:
-        return (
-            f"{line} Load your role skill and reply over the agent bus with one line: "
-            f"ready {agent_name}."
-        )
-    return f"{line} Load your role skill and wait for your first brief."
+        if skill:
+            return (
+                f"{line} Load your role skill and reply over the agent bus with one line: "
+                f"ready {agent_name}."
+            )
+        return f"{line} Reply over the agent bus with one line: ready {agent_name}."
+    if skill:
+        return f"{line} Load your role skill and wait for your first brief."
+    return f"{line} Wait for your first brief."
+
+
+def _plain_ack(line: str, agent: str, skill: str | None) -> bool:
+    """True only for an explicit, structured acknowledgement line."""
+    low = " ".join(line.lower().split())
+    if not low or any(bad in low for bad in BAD_ACK_WORDS):
+        return False
+    cleaned = low.strip(" .!?;,:")
+    if cleaned in ACK_WORDS:
+        return True
+    tokens = re.findall(r"[a-z0-9_-]+", low)
+    if not tokens:
+        return False
+    agent_token = re.sub(r"[^a-z0-9_-]+", "", agent.lower())
+    has_agent = bool(agent_token) and agent_token in tokens
+    ack_words = set(ACK_WORDS)
+    if has_agent and "ok" in tokens:
+        ack_words.add("ok")
+    if not any(token in ack_words for token in tokens):
+        return False
+    skill_slug = skill.lower() if skill else ""
+    skill_ref = bool(skill_slug) and f"/skill:{skill_slug}" in low
+    if has_agent:
+        filler = {"from", "here", "is", "the", "agent", "this", "it"}
+        rest = [
+            token
+            for token in tokens
+            if token not in ack_words and token != agent_token and token not in filler
+        ]
+        return not rest
+    if skill_ref and skill_slug:
+        filler = {"from", "here", "is", "the", "agent", "skill", skill_slug}
+        rest = [token for token in tokens if token not in ack_words and token not in filler]
+        return not rest
+    return False
+
+
+def _json_ack(raw: str, agent: str, skill: str | None) -> bool:
+    """Accept a clear structured ack object, not an arbitrary JSON line."""
+    text = raw.strip()
+    if not text.startswith("{"):
+        return False
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    identity = str(
+        payload.get("from") or payload.get("agent") or payload.get("name") or ""
+    ).strip()
+    if identity and identity.lower() != agent.lower():
+        return False
+    for key in ("ack", "ready"):
+        if payload.get(key) is True:
+            return True
+    for key in ("status", "type", "kind"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip().lower() in ACK_WORDS:
+            return True
+    for key in ("body", "text", "message", "content"):
+        value = payload.get(key)
+        if isinstance(value, str) and _plain_ack(value, agent, skill):
+            return True
+    return False
 
 
 def ack_line(output: str, agent: str, skill: str | None = None) -> str | None:
-    """Find a one-line acknowledgement in the bus read output."""
-    cleaned: list[str] = []
+    """Find an explicit one-line acknowledgement in the bus read output."""
     for raw in output.splitlines():
         line = raw.strip()
         if not line:
             continue
-        low = line.lower()
-        if any(bad in low for bad in BAD_ACK_WORDS):
-            continue
-        cleaned.append(line)
-    for line in cleaned:
-        low = line.lower()
-        if "not ready" in low or "no ack" in low:
-            continue
-        if (
-            agent.lower() in low
-            or (skill and f"/skill:{skill}" in low)
-            or any(word in low for word in ACK_WORDS)
-        ):
+        if _json_ack(line, agent, skill) or _plain_ack(line, agent, skill):
             return line
-    # A read command aimed at one agent may just return the ack sentence.
-    if len(cleaned) == 1:
-        return cleaned[0]
     return None
 
 
@@ -191,7 +258,9 @@ def wait_ready(
                         ready=True,
                         mode="bus",
                         skill=skill,
-                        session_up=bool(agent.session_path),
+                        session_up=bool(
+                            agent.session_path and Path(agent.session_path).is_file()
+                        ),
                         skill_sent=True,
                         on_bus=True,
                         ack=ack,

@@ -238,7 +238,8 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument(
         "--force",
         action="store_true",
-        help="send even if the multiplexer does not list this agent",
+        help="send past the input-box, open-work, cost and cross-repo guards; "
+        "readiness and a missing live agent are still enforced",
     )
     send.add_argument("--dry-run", action="store_true", help="print the command, send nothing")
     send.add_argument("--json", action="store_true", help="machine-readable output")
@@ -1173,16 +1174,10 @@ def _dispatch(args: argparse.Namespace, config: Config, store: StateStore) -> in
     cost = _cost_of_args(args)
     agent_info = None
     if not args.dry_run:
-        try:
-            agent_info = _lookup_agent(mux, args.agent)
-        except DispatchError:
-            if not args.force:
-                raise
-            agent_info = None
-        if agent_info is not None:
-            unready = _readiness_refusal(store, agent_info)
-            if unready is not None:
-                raise DispatchError(unready)
+        agent_info = _lookup_agent(mux, args.agent)
+        unready = _readiness_refusal(store, agent_info)
+        if unready is not None:
+            raise DispatchError(unready)
         if not args.force:
             _refuse_cross_repo(args, agent_info, repo_path)
             _refuse_open_work(args, agent_info, store, job)
@@ -1443,14 +1438,23 @@ def _deliver(
                 "brief under the input-box guard",
                 file=sys.stderr,
             )
+    # With --force on a box that cannot be read, the prompt path may only type
+    # the brief into the editor (d-0319). Press Enter explicitly after it so the
+    # brief is submitted instead of sitting in the box.
+    force_unreadable = bool(args.force) and mux.read_input(args.agent) is None
     _refuse_if_input_dirty(mux, args.agent, config, args.force, "the brief")
-    return mux.prompt(
+    result = mux.prompt(
         args.agent,
         message,
         timeout_s=args.timeout,
         wait=args.wait,
         until=args.until,
     )
+    if force_unreadable and result.ok:
+        submitted = mux.send_keys(args.agent, ["enter"])
+        if not submitted.ok:
+            return submitted
+    return result
 
 
 def _refuse_if_input_dirty(
@@ -1499,6 +1503,20 @@ def _not_ready_message(name: str, why: str) -> str:
     return not_ready_line(name, why)
 
 
+def _ready_record_problem(record: dict[str, object], agent: AgentInfo) -> str | None:
+    """Why a stored ready record no longer fits the live pane, or None when it does."""
+    recorded_pane = record.get("pane_id")
+    if recorded_pane and str(recorded_pane) != str(agent.pane_id or ""):
+        return "the pane changed since the ready handshake"
+    recorded_session = record.get("session_file")
+    if recorded_session:
+        if not agent.session_path or str(recorded_session) != agent.session_path:
+            return "the session changed since the ready handshake"
+        if not Path(str(recorded_session)).is_file():
+            return "the session file is missing"
+    return None
+
+
 def _readiness_refusal(store: StateStore, agent: AgentInfo) -> str | None:
     """Why this live agent is not ready for a brief, or None when it is.
 
@@ -1511,24 +1529,9 @@ def _readiness_refusal(store: StateStore, agent: AgentInfo) -> str | None:
         if not record.get("ready"):
             why = str(record.get("ready_reason") or "the ready handshake did not complete")
             return _not_ready_message(agent.name, why)
-        recorded_pane = record.get("pane_id")
-        if recorded_pane and agent.pane_id and str(recorded_pane) != agent.pane_id:
-            return _not_ready_message(agent.name, "the pane changed since the ready handshake")
-        recorded_session = record.get("session_file")
-        if (
-            recorded_session
-            and agent.session_path
-            and str(recorded_session) != agent.session_path
-        ):
-            return _not_ready_message(
-                agent.name, "the session changed since the ready handshake"
-            )
-        if (
-            record.get("ready_mode") == "session"
-            and recorded_session
-            and not Path(str(recorded_session)).is_file()
-        ):
-            return _not_ready_message(agent.name, "the session file is missing")
+        problem = _ready_record_problem(record, agent)
+        if problem is not None:
+            return _not_ready_message(agent.name, problem)
         return None
     if not agent.session_path:
         return _not_ready_message(agent.name, "no session is recorded")
@@ -1542,11 +1545,10 @@ def _lookup_agent(mux: Mux, name: str):
     try:
         agents = mux.list_agents()
     except MuxError as exc:
-        print(
-            f"{PROGRAM}: warning: cannot read the live agent list ({exc}); sending anyway",
-            file=sys.stderr,
-        )
-        return None
+        raise DispatchError(
+            f"cannot read the live agent list, so {name}'s readiness cannot be "
+            f"checked ({exc}). Nothing was sent."
+        ) from exc
     for agent in agents:
         if agent.name == name:
             return agent
@@ -2894,7 +2896,10 @@ def _ensure(
         if result.agent is not None and not result.created:
             record = store.agent_record(result.agent.name)
             if record is not None:
-                if record.get("ready"):
+                trusted = bool(record.get("ready")) and (
+                    _ready_record_problem(record, result.agent) is None
+                )
+                if trusted:
                     result.ready = True
                     result.ready_mode = str(record.get("ready_mode") or "") or None
                     result.ready_skill = str(record.get("skill") or "") or None
