@@ -30,6 +30,7 @@ behaves like the real thing, so a created agent appears on the next list.
     CLOWDER_FAKE_SESSION_DIR  where a created agent's session file is recorded
     CLOWDER_FAKE_LIST_FAIL    "1" makes the agent list fail
     CLOWDER_FAKE_PROMPT_FAIL  "1" makes prompt submission fail
+    CLOWDER_FAKE_PROMPT_TYPES_ONLY  "1" makes prompt type into the editor but not submit
     CLOWDER_FAKE_PROMPT_DELAY  seconds a prompt takes before it answers, so a
                               slow send can be made to overlap a fast one
     CLOWDER_FAKE_START_FAIL   "1" makes agent start fail
@@ -42,8 +43,11 @@ behaves like the real thing, so a created agent appears on the next list.
     CLOWDER_FAKE_RESET_PROVIDER / _MODEL / _THINKING  the model a reset lands on
     CLOWDER_FAKE_INPUT        the text left in the agent's input box (default empty)
     CLOWDER_FAKE_INPUT_FAIL   "1" makes `agent read` fail, so the box cannot be read
-    CLOWDER_FAKE_BUS          "joined" makes the bus answer peers and send; else it is off
+    CLOWDER_FAKE_BUS          "joined" makes the bus answer peers, send and read; else it is off
     CLOWDER_FAKE_BUS_SEND_FAIL  "1" makes a joined bus refuse the send
+    CLOWDER_FAKE_NO_ACK       "1" makes a joined bus read return no acknowledgement
+    CLOWDER_FAKE_BUS_READ_TEXT exact bus read stdout, e.g. "No new messages."
+    CLOWDER_FAKE_NO_SESSION   "1" makes agent start leave the session file absent
 """
 
 from __future__ import annotations
@@ -174,6 +178,17 @@ def main(argv: list[str]) -> int:
         delay = os.environ.get("CLOWDER_FAKE_PROMPT_DELAY")
         if delay:
             time.sleep(float(delay))
+        if _state_path() is not None:
+            state = _load()
+            agents = state.get("agents") or []
+            assert isinstance(agents, list)
+            found = next((a for a in agents if a.get("name") == target), None)
+            if found is not None:
+                found["editor"] = text
+                if os.environ.get("CLOWDER_FAKE_PROMPT_TYPES_ONLY") != "1":
+                    found["submitted"] = text
+                    found["editor"] = ""
+                _save(state)
         return _emit({"ok": True, "target": target, "chars": len(text)})
 
     if argv[:2] == ["pane", "split"]:
@@ -334,6 +349,19 @@ def main(argv: list[str]) -> int:
         text = argv[3] if len(argv) > 3 else ""
         return _emit({"ok": True, "bus": True, "target": target, "chars": len(text)})
 
+    if argv[:2] == ["bus", "read"]:
+        if not _bus_joined():
+            return _fail("bus_offline", "no agent bus session is active")
+        if "CLOWDER_FAKE_BUS_READ_TEXT" in os.environ:
+            print(os.environ.get("CLOWDER_FAKE_BUS_READ_TEXT", ""))
+            return 0
+        if os.environ.get("CLOWDER_FAKE_NO_ACK") == "1":
+            print("")
+            return 0
+        target = argv[2] if len(argv) > 2 and not argv[2].startswith("-") else ""
+        print(f"ready {target}".strip())
+        return 0
+
     if argv[:2] == ["agent", "send-keys"]:
         if _state_path() is None:
             return _fail("no_state", "the fake has no state file to record keys in", 6)
@@ -345,6 +373,18 @@ def main(argv: list[str]) -> int:
         found = next((a for a in agents if a.get("name") == target), None)
         if found is None:
             return _fail("no_such_agent", f"agent {target} is not live", 5)
+        if keys == ["enter"]:
+            editor = str(found.get("editor") or "")
+            if editor:
+                found["submitted"] = editor
+                found["editor"] = ""
+            _save(state)
+            return _emit(
+                {
+                    "id": "cli:agent:send-keys",
+                    "result": {"agent": {"name": target, "keys": keys}},
+                }
+            )
         reset = keys == ["/", "n", "e", "w", "enter"]
         if reset and os.environ.get("CLOWDER_FAKE_RESET_FAIL") != "1":
             session_dir = os.environ.get("CLOWDER_FAKE_SESSION_DIR")
@@ -428,6 +468,8 @@ def main(argv: list[str]) -> int:
         assert isinstance(workspaces, dict)
         session_dir = os.environ.get("CLOWDER_FAKE_SESSION_DIR")
         session_file = str(Path(session_dir) / f"{name}.jsonl") if session_dir else ""
+        if session_file and os.environ.get("CLOWDER_FAKE_NO_SESSION") != "1":
+            _write_fresh_session(Path(session_file), cwd)
         agent = {
             "name": name,
             "pane_id": pane_id,

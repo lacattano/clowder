@@ -9455,11 +9455,27 @@ class TwoCommandsAtOnceTest(unittest.TestCase):
             state={"path": str(self.state)},
         )
         self.log = self.root / "calls.jsonl"
+        sessions = self.root / "sessions"
+        sessions.mkdir()
+        maker_session = sessions / "maker.jsonl"
+        maker_session.write_text("", encoding="utf-8")
+        verifier_session = sessions / "verifier.jsonl"
+        verifier_session.write_text("", encoding="utf-8")
         self.mux_state = write_fake_state(
             self.root / "mux-state.json",
             agents=[
-                {"name": "maker", "pane_id": "w1:p1", "cwd": str(self.repo_path)},
-                {"name": "verifier", "pane_id": "w1:p2", "cwd": str(self.repo_path)},
+                {
+                    "name": "maker",
+                    "pane_id": "w1:p1",
+                    "cwd": str(self.repo_path),
+                    "session_file": str(maker_session),
+                },
+                {
+                    "name": "verifier",
+                    "pane_id": "w1:p2",
+                    "cwd": str(self.repo_path),
+                    "session_file": str(verifier_session),
+                },
             ],
         )
 

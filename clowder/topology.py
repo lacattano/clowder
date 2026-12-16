@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import gitcmd
+from . import gitcmd, readiness
 from .errors import UsageError
 from .mux import AgentInfo, Mux, reply_pane_id
 
@@ -152,10 +152,15 @@ class EnsureResult:
     candidates: list[str] = field(default_factory=list)
     worktree: str | None = None
     note: str | None = None
+    ready: bool = True
+    ready_mode: str | None = None
+    ready_skill: str | None = None
+    ready_reason: str | None = None
+    ready_ack: str | None = None
 
     @property
     def ok(self) -> bool:
-        return self.agent is not None
+        return self.agent is not None and self.ready
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -175,6 +180,11 @@ class EnsureResult:
             "candidates": self.candidates,
             "worktree": self.worktree,
             "note": self.note,
+            "ready": self.ready,
+            "ready_mode": self.ready_mode,
+            "ready_skill": self.ready_skill,
+            "ready_reason": self.ready_reason,
+            "ready_ack": self.ready_ack,
         }
 
 
@@ -238,6 +248,7 @@ def ensure_agent(
     setup: str | None = None,
     identity: gitcmd.Identity | None = None,
     split: bool = False,
+    ready_timeout: float = readiness.DEFAULT_TIMEOUT_S,
 ) -> EnsureResult:
     """Return an agent that serves this repo, making one if allowed to.
 
@@ -403,7 +414,30 @@ def ensure_agent(
             ),
             candidates=[],
         )
-    return EnsureResult(agent=made, created=True, worktree=str(workdir), note=note)
+    handshake = readiness.wait_ready(mux, made, role, timeout_s=ready_timeout)
+    if not handshake.ready:
+        return EnsureResult(
+            agent=made,
+            created=True,
+            worktree=str(workdir),
+            note=note,
+            ready=False,
+            ready_mode=handshake.mode,
+            ready_skill=handshake.skill,
+            ready_reason=handshake.why,
+            reason=readiness.not_ready_line(made.name, handshake.why),
+        )
+    return EnsureResult(
+        agent=made,
+        created=True,
+        worktree=str(workdir),
+        note=note,
+        ready=True,
+        ready_mode=handshake.mode,
+        ready_skill=handshake.skill,
+        ready_reason=handshake.ready_line,
+        ready_ack=handshake.ack,
+    )
 
 
 def requested_name(name: str) -> str:
