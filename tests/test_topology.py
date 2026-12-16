@@ -54,6 +54,9 @@ class StubMux:
         self.last_cwd = ""
         self.last_env: dict[str, str] | None = None
         self.pane = 100
+        self.bus_read_argv = None
+        self.prompts: list[tuple[str, str]] = []
+        self._session_dir = Path(tempfile.mkdtemp(prefix="clowder-stub-"))
 
     def list_agents(self, timeout_s: float = 15.0) -> list[AgentInfo]:
         return self.existing + self.made
@@ -128,8 +131,16 @@ class StubMux:
                 stderr="",
                 duration_ms=5,
             )
+        session = self._session_dir / f"{name}.jsonl"
+        session.write_text("", encoding="utf-8")
         self.made.append(
-            AgentInfo(name=name, pane_id=pane_id, cwd=self.last_cwd, status="idle")
+            AgentInfo(
+                name=name,
+                pane_id=pane_id,
+                cwd=self.last_cwd,
+                status="idle",
+                session_path=str(session),
+            )
         )
         return MuxResult(
             argv=("herdr", "agent", "start"),
@@ -138,6 +149,19 @@ class StubMux:
             stderr="",
             duration_ms=5,
         )
+
+    def prompt(self, agent, brief, timeout_s=60.0, wait=False, until=()):
+        self.prompts.append((agent, brief))
+        return MuxResult(
+            argv=("herdr", "agent", "prompt", agent, brief),
+            returncode=0,
+            stdout="{}",
+            stderr="",
+            duration_ms=5,
+        )
+
+    def read_input(self, target, timeout_s=15.0) -> str | None:
+        return ""
 
 
 class SanitiseTest(unittest.TestCase):

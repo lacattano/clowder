@@ -77,11 +77,13 @@ class Mux:
         prompt_argv: Sequence[str],
         bus_send_argv: Sequence[str] | None = None,
         bus_peers_argv: Sequence[str] | None = None,
+        bus_read_argv: Sequence[str] | None = None,
     ) -> None:
         self.binary = binary
         self.prompt_argv = tuple(prompt_argv)
         self.bus_send_argv = tuple(bus_send_argv) if bus_send_argv else None
         self.bus_peers_argv = tuple(bus_peers_argv) if bus_peers_argv else None
+        self.bus_read_argv = tuple(bus_read_argv) if bus_read_argv else None
 
     # -- argv --------------------------------------------------------------
 
@@ -112,6 +114,12 @@ class Mux:
         if self.bus_send_argv is None:
             raise MuxError("no agent-bus send command is configured")
         return self._fill(self.bus_send_argv, agent, brief)
+
+    def build_bus_read_argv(self, agent: str) -> list[str]:
+        """The agent-bus read command. {agent} names whose acknowledgement to read."""
+        if self.bus_read_argv is None:
+            raise MuxError("no agent-bus read command is configured")
+        return [part.replace("{agent}", agent) for part in self.bus_read_argv]
 
     # -- running -----------------------------------------------------------
 
@@ -340,6 +348,10 @@ class Mux:
     def bus_send(self, agent: str, brief: str, timeout_s: float = 60.0) -> MuxResult:
         """Send a brief over the agent bus. The command is the configured one."""
         return self._run(self.build_bus_send_argv(agent, brief), timeout_s)
+
+    def bus_read(self, agent: str, timeout_s: float = 15.0) -> MuxResult:
+        """Read incoming bus messages for an acknowledgement."""
+        return self._run(self.build_bus_read_argv(agent), timeout_s)
 
     def bus_peers(self, timeout_s: float = 15.0) -> list[tuple[str, str]] | None:
         """The peers joined to the bus, as (path, name). None = cannot tell.

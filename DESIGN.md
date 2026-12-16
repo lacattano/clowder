@@ -642,7 +642,21 @@ Two paths, in order:
   The parser is now pinned against raw snapshots from a real pane (`tests/fixtures`), empty and
   holding a draft.
 
-The same guard covers `agent reset`, which types `/new` into the same box.
+The same guard covers `agent reset`, which types `/new` into the same box. When `--force` sends
+to a box that cannot be read, dispatch presses Enter explicitly after submitting the prompt so
+the brief is never left sitting in the editor as typed text only (d-0319).
+
+**A new agent is not ready until its ready handshake passes.** After a pane is made, its first
+prompt is the role skill line (`/skill:maker`, `/skill:reviewing-changes`, `/skill:researcher`).
+With `[bus] read_argv` configured, the agent must return an explicit one-line acknowledgement
+(`ready NAME`, `ack NAME`, or a structured ack object) from that command; ordinary empty-inbox
+replies such as "No new messages." are not acknowledgements. Without a bus read command,
+readiness waits for the session file to appear and the input box to become readable. The result
+is recorded per agent in `state.json` under `agents`; dispatch refuses an unready agent with
+`agent NAME is not ready yet (no session / not on the bus)` before the input-box guard, and
+`--force` does not bypass that refusal. `clowder ensure --timeout` bounds the wait, and an
+existing ready record is trusted only while its pane id and session file still match the live
+agent. `agent reset` marks the agent not ready again.
 
 remote-pi 0.7.0 has no shell `send`; until it does, a machine that wants the bus sets
 `[bus] send_argv` to a bridge it trusts. With no bus configured the collision is still stopped,

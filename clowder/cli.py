@@ -241,7 +241,8 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument(
         "--force",
         action="store_true",
-        help="send even if the multiplexer does not list this agent",
+        help="send past the input-box, open-work, cost and cross-repo guards; "
+        "readiness and a missing live agent are still enforced",
     )
     send.add_argument("--dry-run", action="store_true", help="print the command, send nothing")
     send.add_argument("--json", action="store_true", help="machine-readable output")
@@ -412,6 +413,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     make.add_argument(
         "--no-create", action="store_true", help="report what is missing, make nothing"
+    )
+    make.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        metavar="SECONDS",
+        help="how long to wait for the ready handshake (default: 30)",
     )
     make.add_argument("--json", action="store_true")
     make.set_defaults(handler=cmd_ensure)
@@ -1032,6 +1040,17 @@ def _context(args: argparse.Namespace) -> tuple[Config, StateStore]:
     return config, store
 
 
+def _configured_mux(config: Config) -> Mux:
+    """A multiplexer client with the config's bus commands attached."""
+    return Mux(
+        config.mux_bin,
+        config.mux_prompt_argv,
+        bus_send_argv=config.bus_send_argv,
+        bus_peers_argv=config.bus_peers_argv,
+        bus_read_argv=config.bus_read_argv,
+    )
+
+
 def _read_brief(args: argparse.Namespace) -> str:
     if args.brief_file:
         if args.brief:
@@ -1153,23 +1172,22 @@ def _dispatch(args: argparse.Namespace, config: Config, store: StateStore) -> in
             )
         worktree = job.worktree
 
-    mux = Mux(
-        config.mux_bin,
-        config.mux_prompt_argv,
-        bus_send_argv=config.bus_send_argv,
-        bus_peers_argv=config.bus_peers_argv,
-    )
+    mux = _configured_mux(config)
 
     cost = _cost_of_args(args)
     agent_info = None
-    if not args.force and not args.dry_run:
+    if not args.dry_run:
         agent_info = _lookup_agent(mux, args.agent)
-        _refuse_cross_repo(args, agent_info, repo_path)
-        _refuse_open_work(args, agent_info, store, job)
-        if cost != box.COST_NONE:
-            _refuse_high_load(config, args)
-        if job is not None:
-            _refuse_outside_job(args, agent_info, job, store)
+        unready = _readiness_refusal(store, agent_info)
+        if unready is not None:
+            raise DispatchError(unready)
+        if not args.force:
+            _refuse_cross_repo(args, agent_info, repo_path)
+            _refuse_open_work(args, agent_info, store, job)
+            if cost != box.COST_NONE:
+                _refuse_high_load(config, args)
+            if job is not None:
+                _refuse_outside_job(args, agent_info, job, store)
 
     # The cost gate is measured even under --force, so a forced send can say in the
     # audit line what it overrode. A step with no stated cost is not measured at all:
@@ -1423,14 +1441,23 @@ def _deliver(
                 "brief under the input-box guard",
                 file=sys.stderr,
             )
+    # With --force on a box that cannot be read, the prompt path may only type
+    # the brief into the editor (d-0319). Press Enter explicitly after it so the
+    # brief is submitted instead of sitting in the box.
+    force_unreadable = bool(args.force) and mux.read_input(args.agent) is None
     _refuse_if_input_dirty(mux, args.agent, config, args.force, "the brief")
-    return mux.prompt(
+    result = mux.prompt(
         args.agent,
         message,
         timeout_s=args.timeout,
         wait=args.wait,
         until=args.until,
     )
+    if force_unreadable and result.ok:
+        submitted = mux.send_keys(args.agent, ["enter"])
+        if not submitted.ok:
+            return submitted
+    return result
 
 
 def _refuse_if_input_dirty(
@@ -1473,16 +1500,58 @@ def _where(task: Task) -> str:
     return f"worktree {Path(task.worktree).name}" if task.worktree else "main checkout"
 
 
+def _not_ready_message(name: str, why: str) -> str:
+    from .readiness import not_ready_line
+
+    return not_ready_line(name, why)
+
+
+def _ready_record_problem(record: dict[str, object], agent: AgentInfo) -> str | None:
+    """Why a stored ready record no longer fits the live pane, or None when it does."""
+    recorded_pane = record.get("pane_id")
+    if recorded_pane and str(recorded_pane) != str(agent.pane_id or ""):
+        return "the pane changed since the ready handshake"
+    recorded_session = record.get("session_file")
+    if recorded_session:
+        if not agent.session_path or str(recorded_session) != agent.session_path:
+            return "the session changed since the ready handshake"
+        if not Path(str(recorded_session)).is_file():
+            return "the session file is missing"
+    return None
+
+
+def _readiness_refusal(store: StateStore, agent: AgentInfo) -> str | None:
+    """Why this live agent is not ready for a brief, or None when it is.
+
+    A recorded handshake is authoritative. Legacy agents with no record are judged
+    by the session file the live list names, so an old pane still works while a pane
+    with no session is refused. --force does not bypass this check.
+    """
+    record = store.agent_record(agent.name)
+    if record is not None:
+        if not record.get("ready"):
+            why = str(record.get("ready_reason") or "the ready handshake did not complete")
+            return _not_ready_message(agent.name, why)
+        problem = _ready_record_problem(record, agent)
+        if problem is not None:
+            return _not_ready_message(agent.name, problem)
+        return None
+    if not agent.session_path:
+        return _not_ready_message(agent.name, "no session is recorded")
+    if not Path(agent.session_path).is_file():
+        return _not_ready_message(agent.name, "the session file is missing")
+    return None
+
+
 def _lookup_agent(mux: Mux, name: str):
     """Refuse to send into the void. A wrong name must fail loudly, not silently."""
     try:
         agents = mux.list_agents()
     except MuxError as exc:
-        print(
-            f"{PROGRAM}: warning: cannot read the live agent list ({exc}); sending anyway",
-            file=sys.stderr,
-        )
-        return None
+        raise DispatchError(
+            f"cannot read the live agent list, so {name}'s readiness cannot be "
+            f"checked ({exc}). Nothing was sent."
+        ) from exc
     for agent in agents:
         if agent.name == name:
             return agent
@@ -1939,7 +2008,7 @@ def _close_reported_steps(
 
 def cmd_inbox(args: argparse.Namespace) -> int:
     config, store = _context(args)
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     agents = _agents_by_name(mux)
     roster = agents or {}
     # A step that reported closes itself here, so the next step is not blocked by a
@@ -2058,7 +2127,7 @@ def _record_step_facts(task: Task, usage: Usage | None) -> bool:
 def cmd_report(args: argparse.Namespace) -> int:
     config, store = _context(args)
     task = store.get(args.id)
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
 
     since, until = _step_window(store, task)
     session_path, session_answer, agent_status = _resolve_session(mux, task, since, until)
@@ -2392,7 +2461,7 @@ def _reviewer_for(config: Config, job: Job) -> tuple[str, bool]:
     repo with none still gets the handover command, with `--to verifier` for the
     role, and the refusal says how to make one.
     """
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     try:
         found = _ensure(
             config,
@@ -2600,7 +2669,7 @@ def cmd_step_report(args: argparse.Namespace) -> int:
     # recorded, so a skipped review is a fact on the record rather than an omission.
     _refuse_unreviewed_ship(config, store, task, args)
 
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     since, until = _step_window(store, task)
     session_path = task.agent_session
     if not (session_path and Path(session_path).exists()):
@@ -2708,10 +2777,50 @@ def _resolve_session(
     return session, answer, agent.status if agent is not None else None
 
 
+def _ready_phrase(result) -> str:
+    name = result.agent.name if result.agent is not None else "agent"
+    if result.ready:
+        if result.ready_mode == "bus":
+            detail = "session up, role skill loaded, on the bus"
+        elif result.ready_mode == "session":
+            detail = "session up, role skill sent; no bus configured"
+        else:
+            detail = result.ready_reason or "already live"
+        return f"agent {name} is ready ({detail})"
+    why = result.ready_reason or result.reason or "the readiness check did not pass"
+    return f"agent {name} is not ready yet (no session / not on the bus): {why}"
+
+
+def _record_readiness(store: StateStore, result, role: str) -> None:
+    """Keep the ready handshake on the agent's record, ready or not."""
+    if result.agent is None:
+        return
+    if not result.created and result.ready_mode is None:
+        return
+    agent = result.agent
+    store.set_agent_record(
+        agent.name,
+        {
+            "name": agent.name,
+            "pane_id": agent.pane_id,
+            "cwd": agent.cwd,
+            "session_file": agent.session_path,
+            "role": role,
+            "skill": result.ready_skill,
+            "ready": bool(result.ready),
+            "ready_mode": result.ready_mode,
+            "ready_reason": result.ready_reason,
+            "ack": result.ready_ack,
+            "at": now_iso(),
+        },
+    )
+    store.save()
+
+
 def cmd_ensure(args: argparse.Namespace) -> int:
-    config, _ = _context(args)
+    config, store = _context(args)
     repo_path = config.resolve_repo(args.repo)
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
 
     result = _ensure(
         config,
@@ -2724,12 +2833,15 @@ def cmd_ensure(args: argparse.Namespace) -> int:
         name=args.name,
         create=not args.no_create,
         split=args.split,
+        store=store,
+        timeout_s=args.timeout,
     )
 
     if args.json:
         _emit_json(
             {
                 **result.as_dict(),
+                "ready_message": _ready_phrase(result),
                 "repo": args.repo,
                 "repo_path": str(repo_path),
                 "role": args.role,
@@ -2737,6 +2849,12 @@ def cmd_ensure(args: argparse.Namespace) -> int:
         )
         return 0 if result.ok else NEEDS_HUMAN
 
+    if (
+        result.agent is not None
+        and result.ready
+        and (result.created or result.ready_mode is not None)
+    ):
+        print(_ready_phrase(result))
     if result.ok:
         assert result.agent is not None
         how = "made" if result.created else "already live"
@@ -2746,7 +2864,10 @@ def cmd_ensure(args: argparse.Namespace) -> int:
             print(f"{PROGRAM}: note: {result.note}", file=sys.stderr)
         return 0
 
-    print(f"{PROGRAM}: {result.reason}", file=sys.stderr)
+    message = (
+        _ready_phrase(result) if result.agent is not None and result.created else result.reason
+    )
+    print(f"{PROGRAM}: {message}", file=sys.stderr)
     if result.candidates:
         print(
             f"{PROGRAM}: agents in that repo: {', '.join(result.candidates)}. "
@@ -2770,9 +2891,11 @@ def _ensure(
     name: str | None = None,
     create: bool = True,
     split: bool = False,
+    store: StateStore | None = None,
+    timeout_s: float = 30.0,
 ):
     """One place where an agent for a repo is found or made."""
-    return ensure_agent(
+    result = ensure_agent(
         mux,
         repo_name,
         repo_path,
@@ -2786,7 +2909,40 @@ def _ensure(
         base=config.worktree_base,
         setup=config.worktree_setup,
         identity=_crew_identity(config),
+        ready_timeout=timeout_s,
     )
+    if store is not None:
+        if result.agent is not None and not result.created:
+            record = store.agent_record(result.agent.name)
+            if record is not None:
+                trusted = bool(record.get("ready")) and (
+                    _ready_record_problem(record, result.agent) is None
+                )
+                if trusted:
+                    result.ready = True
+                    result.ready_mode = str(record.get("ready_mode") or "") or None
+                    result.ready_skill = str(record.get("skill") or "") or None
+                    result.ready_reason = str(record.get("ready_reason") or "") or None
+                    result.ready_ack = str(record.get("ack") or "") or None
+                else:
+                    from . import readiness
+
+                    handshake = readiness.wait_ready(
+                        mux, result.agent, role, timeout_s=timeout_s
+                    )
+                    result.ready = handshake.ready
+                    result.ready_mode = handshake.mode
+                    result.ready_skill = handshake.skill
+                    result.ready_reason = (
+                        handshake.ready_line if handshake.ready else handshake.why
+                    )
+                    result.ready_ack = handshake.ack
+                    if not handshake.ready:
+                        result.reason = readiness.not_ready_line(
+                            result.agent.name, handshake.why
+                        )
+        _record_readiness(store, result, role)
+    return result
 
 
 def cmd_job_open(args: argparse.Namespace) -> int:
@@ -2800,7 +2956,7 @@ def cmd_job_open(args: argparse.Namespace) -> int:
             f"{repo_path} is not a git repository. A job is a branch, so it needs one."
         )
 
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
 
     if config.delivery_mode not in BUILT_DELIVERY_MODES:
         raise UsageError(
@@ -2820,6 +2976,7 @@ def cmd_job_open(args: argparse.Namespace) -> int:
         name=args.name,
         create=True,
         split=args.split,
+        store=store,
     )
     if not ensured.ok:
         print(f"{PROGRAM}: {ensured.reason}", file=sys.stderr)
@@ -3627,7 +3784,7 @@ def cmd_job_handover(args: argparse.Namespace) -> int:
     if commit is None:
         raise GitError(f"cannot read a commit in {writer}")
 
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     ensured = _ensure(
         config,
         mux,
@@ -3639,6 +3796,7 @@ def cmd_job_handover(args: argparse.Namespace) -> int:
         name=args.name,
         create=True,
         split=args.split,
+        store=store,
     )
     if not ensured.ok:
         print(f"{PROGRAM}: {ensured.reason}", file=sys.stderr)
@@ -3741,7 +3899,7 @@ def cmd_job_reopen(args: argparse.Namespace) -> int:
         )
 
     target = (args.to or job.agent).strip()
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     agent = _lookup_agent(mux, target)
     if agent is None:
         raise StateError(
@@ -3865,7 +4023,7 @@ def cmd_job_pin(args: argparse.Namespace) -> int:
         raise StateError(f"{job.id} names no commit to pin; pass --commit SHA")
     commit = gitcmd.commit_of(job.repo_path, candidate) or candidate
 
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     ensured = _ensure(
         config,
         mux,
@@ -3877,6 +4035,7 @@ def cmd_job_pin(args: argparse.Namespace) -> int:
         name=args.name,
         create=True,
         split=args.split,
+        store=store,
     )
     if not ensured.ok:
         print(f"{PROGRAM}: {ensured.reason}", file=sys.stderr)
@@ -4516,7 +4675,7 @@ def _queue_target_agent(config: Config, item: Queued) -> str:
         raise StateError(f"queued item {item.id} names neither an agent nor a role")
     role = item.role
     repo_path = config.resolve_repo(item.repo)
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     try:
         agents = mux.list_agents()
     except MuxError as exc:
@@ -4668,7 +4827,7 @@ def _copy_cell(copy: gitcmd.CopyState | None, resting: Job | None) -> str:
 
 def cmd_agents(args: argparse.Namespace) -> int:
     config, store = _context(args)
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     agents = mux.list_agents()
     # The config is read once per pane folder: it is what a session started now would
     # be given. Each session file says what that pane was given when its prompt was
@@ -4952,7 +5111,7 @@ def cmd_agent_reseed(args: argparse.Namespace) -> int:
     never the normal path; reseed the pane instead.
     """
     config, store = _context(args)
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     name = args.name.strip()
     agent = mux.find_agent(name)
     if agent is None:
@@ -5052,7 +5211,7 @@ def cmd_agent_reset(args: argparse.Namespace) -> int:
     is read from, and the record would lose its answer.
     """
     config, store = _context(args)
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     name = args.name.strip()
     agent = mux.find_agent(name)
     if agent is None:
@@ -5105,6 +5264,23 @@ def cmd_agent_reset(args: argparse.Namespace) -> int:
             "model_after": after_label,
         },
     )
+    store.set_agent_record(
+        name,
+        {
+            "name": name,
+            "pane_id": agent.pane_id,
+            "cwd": agent.cwd,
+            "session_file": after,
+            "role": None,
+            "skill": None,
+            "ready": False,
+            "ready_mode": None,
+            "ready_reason": "the session was reset, so the role skill was not loaded",
+            "ack": None,
+            "at": now_iso(),
+        },
+    )
+    store.save()
 
     if args.json:
         _emit_json(
@@ -5223,7 +5399,7 @@ def cmd_agent_rename(args: argparse.Namespace) -> int:
     if old == new:
         raise UsageError(f"{old!r} is already its own name; nothing to rename")
 
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     agents = mux.list_agents()
     agent = next((item for item in agents if item.name == old), None)
     if agent is None:
@@ -5661,7 +5837,7 @@ def cmd_board(args: argparse.Namespace) -> int:
 
 def _board_agents(config: Config, timeout_s: float = 15.0):
     """The live agents and their spaces. Best effort: the page works with none."""
-    mux = Mux(config.mux_bin, config.mux_prompt_argv)
+    mux = _configured_mux(config)
     try:
         live = mux.list_agents(timeout_s)
     except MuxError as exc:

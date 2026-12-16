@@ -69,6 +69,7 @@ class Config:
     # under the input-box guard.
     bus_send_argv: tuple[str, ...] | None = None
     bus_peers_argv: tuple[str, ...] | None = None
+    bus_read_argv: tuple[str, ...] | None = None
     front_door_name: str | None = None
     worktree_dir: str = ".worktrees"
     worktree_base: str | None = None
@@ -152,6 +153,7 @@ class Config:
             "dispatch_input_wait": self.dispatch_input_wait,
             "bus_send_argv": list(self.bus_send_argv) if self.bus_send_argv else None,
             "bus_peers_argv": list(self.bus_peers_argv) if self.bus_peers_argv else None,
+            "bus_read_argv": list(self.bus_read_argv) if self.bus_read_argv else None,
             "front_door_name": self.front_door_name,
             "worktree_dir": self.worktree_dir,
             "worktree_base": self.worktree_base,
@@ -271,11 +273,12 @@ def load_config(explicit: str | Path | None = None) -> Config:
             f"{source}: dispatch.input_wait must be a number of seconds, 0 or more"
         )
 
-    unknown_bus = set(bus) - {"send_argv", "peers_argv"}
+    unknown_bus = set(bus) - {"send_argv", "peers_argv", "read_argv"}
     if unknown_bus:
         raise ConfigError(f"{source}: unknown bus keys: {sorted(unknown_bus)}")
     bus_send_argv = _opt_argv(bus.get("send_argv"), "bus.send_argv", source)
     bus_peers_argv = _opt_argv(bus.get("peers_argv"), "bus.peers_argv", source)
+    bus_read_argv = _opt_argv(bus.get("read_argv"), "bus.read_argv", source)
 
     front_door_name = front_door.get("name")
     if front_door_name is not None and not isinstance(front_door_name, str):
@@ -370,6 +373,7 @@ def load_config(explicit: str | Path | None = None) -> Config:
         dispatch_input_wait=float(input_wait),
         bus_send_argv=bus_send_argv,
         bus_peers_argv=bus_peers_argv,
+        bus_read_argv=bus_read_argv,
         front_door_name=front_door_name or None,
         worktree_dir=str(worktree.get("dir") or ".worktrees"),
         worktree_base=_opt_str(worktree.get("base")),
