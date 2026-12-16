@@ -799,7 +799,10 @@ def dependency_pull_requests(data: BoardData) -> tuple[int | None, str]:
     if report.error:
         return None, _nothing(report.error)
     if not report.pull_requests:
-        return 0, _nothing("No open dependency pull requests.")
+        inner = _nothing("No open dependency pull requests.")
+        if report.note:
+            inner += _nothing(report.note)
+        return 0, inner
     lines: list[str] = []
     for pr in report.pull_requests:
         if pr.failing_check:

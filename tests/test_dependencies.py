@@ -16,6 +16,7 @@ from unittest import mock
 from clowder import cli, dependencies
 from clowder.board import BoardData, dependency_pull_requests, render_board
 from clowder.dependencies import DependencyReport, PullRequest
+from clowder.state import StateStore, Task
 from tests.support import clean_env, write_config
 
 
@@ -218,6 +219,27 @@ class ReaderTest(unittest.TestCase):
         self.assertIn("bad", report.note)
         self.assertEqual(report.note.count("."), 1)
 
+    def test_partial_failure_is_kept_when_readable_repos_have_zero_prs(self) -> None:
+        def runner(argv: list[str], cwd: Path, timeout_s: float) -> _Completed:
+            if cwd.name == "bad":
+                return _Completed(returncode=1, stderr="HTTP 401: Bad credentials")
+            return _Completed(stdout="[]")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good"
+            bad = Path(tmp) / "bad"
+            good.mkdir()
+            bad.mkdir()
+            report = dependencies.read_open({"good": good, "bad": bad}, runner=runner)
+        self.assertTrue(report.available)
+        self.assertEqual(report.count, 0)
+        assert report.note is not None
+        self.assertIn("bad", report.note)
+        self.assertIn("signed in", report.note)
+        lines = dependencies.report_lines(report)
+        self.assertIn("No open dependency pull requests.", lines)
+        self.assertIn(report.note, lines)
+
     def test_no_repos_is_one_sentence(self) -> None:
         report = dependencies.read_open([])
         assert report.error is not None
@@ -267,6 +289,16 @@ class RendererTest(unittest.TestCase):
         html = render_board(self.data(DependencyReport()))
         section = html.split("<section id='dependencies'", 1)[1].split("</section>", 1)[0]
         self.assertIn("No open dependency pull requests.", section)
+
+    def test_board_shows_a_partial_failure_even_with_zero_prs(self) -> None:
+        note = (
+            "Could not read GitHub pull requests: some repos could not be read: "
+            "bad (gh is not signed in to GitHub)."
+        )
+        html = render_board(self.data(DependencyReport(note=note)))
+        section = html.split("<section id='dependencies'", 1)[1].split("</section>", 1)[0]
+        self.assertIn("No open dependency pull requests.", section)
+        self.assertIn(note, section)
 
     def test_renderer_never_asks_github(self) -> None:
         report = DependencyReport(pull_requests=(pr(),))
@@ -351,6 +383,92 @@ class CommandTest(unittest.TestCase):
             html = page.read_text(encoding="utf-8")
             self.assertIn(report.error or "", html)
             self.assertIn("clowder board", html)
+
+    def _seed_task(self, root: Path) -> None:
+        store = StateStore(root / "state.json")
+        store.add(
+            Task(
+                id="t-0001",
+                question="scout: look around",
+                brief="scout: look around",
+                shape="scout",
+                agent="maker",
+                repo="myrepo",
+                repo_path=str(root / "repo"),
+            )
+        )
+        store.save()
+
+    def test_inbox_shows_a_partial_failure_when_no_repos_have_prs(self) -> None:
+        note = (
+            "Could not read GitHub pull requests: some repos could not be read: "
+            "bad (could not reach GitHub)."
+        )
+        report = DependencyReport(note=note)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            with (
+                mock.patch.object(cli, "_agents_by_name", return_value={}),
+                mock.patch.object(cli.dependencies_mod, "read_open", return_value=report),
+            ):
+                code, out, err = self._run(config, "inbox")
+        self.assertEqual(code, 0, err)
+        self.assertIn("No open dependency pull requests.", out)
+        self.assertIn(note, out)
+
+    def test_a_state_saving_command_makes_no_github_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            self._seed_task(root)
+            with (
+                mock.patch.object(
+                    cli.dependencies_mod,
+                    "read_open",
+                    side_effect=AssertionError("a state save called GitHub"),
+                ) as read,
+                mock.patch.object(
+                    dependencies,
+                    "_run_gh",
+                    side_effect=AssertionError("a state save ran gh"),
+                ) as ran,
+            ):
+                code, out, err = self._run(config, "owner", "t-0001", "--item", "look at this")
+            page = (root / "board.html").read_text(encoding="utf-8")
+        self.assertEqual(code, 0, err)
+        self.assertIn("waiting on the owner", out)
+        read.assert_not_called()
+        ran.assert_not_called()
+        self.assertIn("Dependency pull requests were not read for this draw.", page)
+
+    def test_a_state_save_reuses_the_board_cache_without_github(self) -> None:
+        report = DependencyReport(pull_requests=(pr(),))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            self._seed_task(root)
+            page = root / "board.html"
+            with (
+                mock.patch.object(cli.box, "summary", return_value="box"),
+                mock.patch.object(
+                    cli.dependencies_mod, "read_open", return_value=report
+                ) as read,
+            ):
+                code, _, err = self._run(config, "board", "--out", str(page))
+            self.assertEqual(code, 0, err)
+            self.assertEqual(read.call_count, 1)
+            self.assertIn("PR #273", page.read_text(encoding="utf-8"))
+
+            with mock.patch.object(
+                cli.dependencies_mod,
+                "read_open",
+                side_effect=AssertionError("a state save called GitHub"),
+            ) as read:
+                code, _, err = self._run(config, "owner", "t-0001", "--item", "look at this")
+            self.assertEqual(code, 0, err)
+            read.assert_not_called()
+            self.assertIn("PR #273", page.read_text(encoding="utf-8"))
 
     def test_one_board_command_reads_github_once(self) -> None:
         report = DependencyReport(pull_requests=(pr(),))

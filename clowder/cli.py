@@ -5529,17 +5529,25 @@ def _dependency_key(
     return shutil.which("gh") or "", repos
 
 
-def _dependency_report(config: Config, store: StateStore) -> dependencies_mod.DependencyReport:
-    """The GitHub read, cached for this draw and once per command.
+def _dependency_cache_path(store: StateStore) -> Path:
+    """Where the last GitHub read is kept for board redraws that must stay offline."""
+    return store.path.with_name("dependency-cache.json")
 
-    One StateStore lives for one command, so caching the result on the store means
-    a state save and the board draw that follows in the same command read GitHub
-    once, not once per section. A new draw starts with a new store and reads again.
+
+def _dependency_report(config: Config, store: StateStore) -> dependencies_mod.DependencyReport:
+    """The GitHub read, once per explicit board or inbox draw.
+
+    Only the commands whose job is to render the line call this. State-saving
+    commands read the cache beside the state instead, so a save never touches the
+    network. One StateStore lives for one command, so a second look in the same
+    draw reuses the result rather than asking GitHub again.
     """
     pairs = _dependency_repos(config, store)
     key = _dependency_key(pairs)
     if key in _NO_GITHUB_REMOTE:
-        return dependencies_mod.unavailable("no repo with a GitHub remote is available")
+        report = dependencies_mod.unavailable("no repo with a GitHub remote is available")
+        dependencies_mod.save_cache(_dependency_cache_path(store), report)
+        return report
     cache = store.__dict__.get("_dependency_reports")
     if not isinstance(cache, dict):
         cache = {}
@@ -5553,6 +5561,7 @@ def _dependency_report(config: Config, store: StateStore) -> dependencies_mod.De
     if report.error and "no GitHub remote" in report.error:
         _NO_GITHUB_REMOTE.add(key)
     cache[key] = report
+    dependencies_mod.save_cache(_dependency_cache_path(store), report)
     return report
 
 
@@ -5562,18 +5571,29 @@ def _board_data(
     *,
     live: bool = False,
     mux_timeout_s: float = BOARD_LIVE_MUX_TIMEOUT_S,
+    dependency_report: dependencies_mod.DependencyReport | None = None,
+    read_dependencies: bool = False,
 ) -> BoardData:
     """Everything the page is drawn from, with the config's own detail added.
 
     The roster and the record come from `liveboard`, which is also what a save with no
     config uses; this wrapper adds the three things only the CLI knows: the front
     door's name, the box's one-line summary, and, when asked, a live roster. A
-    state-only roster says so on the page.
+    state-only roster says so on the page. The GitHub read happens only when
+    `read_dependencies` is true (the board command); a state save reuses the last
+    cached report and never calls GitHub.
     """
     if live:
         agents, live_ok, note = _board_agents(config, timeout_s=mux_timeout_s)
     else:
         agents, live_ok, note = liveboard.agents_from_state(store), False, None
+
+    report = dependency_report
+    if report is None:
+        if read_dependencies:
+            report = _dependency_report(config, store)
+        else:
+            report = dependencies_mod.load_cache(_dependency_cache_path(store))
 
     return liveboard.build(
         store,
@@ -5585,7 +5605,7 @@ def _board_data(
         agents=agents,
         live_ok=live_ok,
         note=note,
-        dependency_prs=_dependency_report(config, store),
+        dependency_prs=report,
     )
 
 
@@ -5599,7 +5619,7 @@ def cmd_board(args: argparse.Namespace) -> int:
     if looked:
         _record_look(store, _catchup_items(config, store), at=now_iso())
         store.save()
-    data = _board_data(config, store, live=args.live)
+    data = _board_data(config, store, live=args.live, read_dependencies=True)
     written = write_board(data, target)
 
     if data.defects_note:

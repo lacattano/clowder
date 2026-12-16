@@ -411,7 +411,10 @@ def report_lines(report: DependencyReport, *, now: float | None = None) -> list[
     if report.error:
         return [report.error]
     if not report.pull_requests:
-        return ["No open dependency pull requests."]
+        lines = ["No open dependency pull requests."]
+        if report.note:
+            lines.append(report.note)
+        return lines
     lines = [pr.line(now) for pr in report.pull_requests]
     if report.note:
         lines.append(report.note)
@@ -441,3 +444,75 @@ def report_dict(report: DependencyReport) -> dict[str, object]:
         "error": report.error,
         "note": report.note,
     }
+
+
+def save_cache(path: str | Path, report: DependencyReport) -> None:
+    """Remember the last read beside the state, for board redraws with no network."""
+    payload: dict[str, object] = {
+        "pull_requests": [
+            {
+                "repo": pr.repo,
+                "number": pr.number,
+                "title": pr.title,
+                "url": pr.url,
+                "branch": pr.branch,
+                "author": pr.author,
+                "created_at": pr.created_at,
+                "failing_check": pr.failing_check,
+                "red_since": pr.red_since,
+            }
+            for pr in report.pull_requests
+        ],
+        "error": report.error,
+        "note": report.note,
+    }
+    target = Path(path)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        temp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        temp.replace(target)
+    except OSError:
+        pass
+
+
+def load_cache(path: str | Path) -> DependencyReport | None:
+    """The last cached read, or None when there is none or it is unreadable."""
+    target = Path(path)
+    if not target.is_file():
+        return None
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get("pull_requests")
+    items: list[PullRequest] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                items.append(
+                    PullRequest(
+                        repo=str(entry.get("repo") or ""),
+                        number=int(str(entry.get("number") or 0)),
+                        title=str(entry.get("title") or ""),
+                        url=str(entry.get("url") or ""),
+                        branch=str(entry.get("branch") or ""),
+                        author=str(entry.get("author") or ""),
+                        created_at=str(entry.get("created_at") or "") or None,
+                        failing_check=str(entry.get("failing_check") or "") or None,
+                        red_since=str(entry.get("red_since") or "") or None,
+                    )
+                )
+            except TypeError, ValueError:
+                continue
+    error = payload.get("error")
+    note = payload.get("note")
+    return DependencyReport(
+        pull_requests=tuple(items),
+        error=str(error) if error else None,
+        note=str(note) if note else None,
+    )
