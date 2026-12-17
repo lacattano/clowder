@@ -283,9 +283,9 @@ clowder dispatch myrepo-verifier myrepo "scout: run the unit tests and report" -
   asks; the next change waits its turn.
 - **A verifier checks only the repo its pane was opened in.** Do not offer one for a repo with no
   acceptance process; clowder has none at this stage.
-- When the check sends a change back, the reviewer gives it back with `job reopen <job-id>`: the
-  branch returns to the maker's space and the job goes back in progress. Dispatch the fix with
-  `--job`, so it lands on the same branch.
+- When the check sends a change back, `job reopen <job-id>` returns the branch to the maker's space
+  and the job to in progress. `--to AGENT` makes that free agent the writer; naming the reviewer
+  is refused. Dispatch the fix with `--job`, so it lands on the same branch.
 - The reviewer checks and finishes the chain, and talks only about the change in front of the
   owner and what he asks about it. Its seat's rules are in `/skill:crew` ("The reviewer") and its
   procedure in `/skill:reviewing-changes`.
