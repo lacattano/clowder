@@ -3879,7 +3879,9 @@ def cmd_job_reopen(args: argparse.Namespace) -> int:
     A review that sends a change back needs a door in. `job open` cuts a new branch
     from the base, so a fix would land on a second branch and break the thread to the
     original record. This checks the job's own recorded branch out in a free space
-    and puts the job back in progress. The branch is enough on its own: a local
+    and puts the job back in progress. `--to AGENT` puts the branch in another free
+    agent's space and makes that agent the job's writer; the reviewer stays separate,
+    so naming the current reviewer is refused. The branch is enough on its own: a local
     branch that was never pushed reopens, and only a branch that exists nowhere is
     refused.
     """
@@ -3899,6 +3901,11 @@ def cmd_job_reopen(args: argparse.Namespace) -> int:
         )
 
     target = (args.to or job.agent).strip()
+    if job.reviewer and target == job.reviewer:
+        raise StateError(
+            f"{job.id} is checked by {job.reviewer}, so reopening to {target} would "
+            "make the reviewer its own writer. Name another agent with --to <agent>."
+        )
     mux = _configured_mux(config)
     agent = _lookup_agent(mux, target)
     if agent is None:
@@ -3983,6 +3990,7 @@ def cmd_job_reopen(args: argparse.Namespace) -> int:
     # the verdict could not be recorded at all). `review_superseded_at` says the review
     # is no longer live: the job reads in progress, the owner is not invited to act on
     # it, and a new handover clears it.
+    job.agent = target
     job.worktree = folder
     job.review_superseded_at = now_iso()
     job.released_at = None
@@ -3993,7 +4001,10 @@ def cmd_job_reopen(args: argparse.Namespace) -> int:
         _emit_json({"job": job.to_dict(), "agent": target, "holder": folder, "commit": tip})
         return 0
     print(f"{job.id} reopened: {job.branch} @ {tip[:7]}")
-    print(f"{INDENT}{target} holds the branch in {folder}; the job is back in progress")
+    print(
+        f"{INDENT}{target} holds the branch in {folder} as the job's writer; "
+        "the job is back in progress"
+    )
     return 0
 
 

@@ -3027,6 +3027,119 @@ class CliTest(unittest.TestCase):
         self.assertIn("task/terms", err)
         self.assertEqual(gitcmd.current_branch(maker_folder), "task/terms", "nothing moved")
 
+    def test_reopen_to_a_free_maker_makes_it_the_writer(self) -> None:
+        # d-0332: a refused job was reopened to a free agent, the branch moved there,
+        # but the job kept its old writer and dispatch naming the new holder was refused.
+        job_id, maker_folder = self.open_a_job()
+        commit = self.save_something(maker_folder)
+        self.handover(job_id)
+        reviewer_folder = self.verifier_folder()
+        self.assertEqual(gitcmd.current_branch(reviewer_folder), "task/refund")
+        # The original maker is now busy with another job on another branch.
+        self.open_a_job(label="terms")
+        self.assertEqual(gitcmd.current_branch(maker_folder), "task/terms")
+        code, _, err = self.cli(
+            "ensure",
+            "myrepo",
+            "--role",
+            "maker",
+            "--name",
+            "myrepo-maker-2",
+            env=self.state_env(),
+        )
+        self.assertEqual(code, 0, err)
+
+        code, out, err = self.cli(
+            "job", "reopen", job_id, "--to", "myrepo-maker-2", env=self.state_env()
+        )
+
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"{job_id} reopened: task/refund", out)
+        self.assertIn("as the job's writer", out)
+        new_folder = self.repo_path / ".worktrees" / "myrepo-maker-2"
+        job = StateStore(self.state).get_job(job_id)
+        self.assertEqual(job.agent, "myrepo-maker-2")
+        self.assertEqual(job.reviewer, "myrepo-verifier")
+        self.assertEqual(Path(job.worktree).resolve(), new_folder.resolve())
+        self.assertEqual(gitcmd.current_branch(new_folder), "task/refund")
+        self.assertEqual(
+            gitcmd.current_branch(maker_folder), "task/terms", "the old maker kept its branch"
+        )
+
+        code, out, err = self.cli(
+            "dispatch",
+            "myrepo-maker-2",
+            "myrepo",
+            "ship: fix the refund page",
+            "--job",
+            job_id,
+            env=self.state_env(),
+        )
+        self.assertEqual(code, 0, err)
+        task = self.only_task()
+        self.assertEqual(task["agent"], "myrepo-maker-2")
+        self.assertEqual(task["job"], job_id)
+        self.assertEqual(task["commit"], commit[:7])
+
+    def test_reopen_refuses_to_make_the_reviewer_its_own_writer(self) -> None:
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        self.handover(job_id)
+
+        code, _, err = self.cli(
+            "job", "reopen", job_id, "--to", "myrepo-verifier", env=self.state_env()
+        )
+
+        self.assertEqual(code, 1)
+        self.assertIn("reviewer", err)
+        self.assertIn("myrepo-verifier", err)
+        job = StateStore(self.state).get_job(job_id)
+        self.assertEqual(job.agent, "myrepo-maker")
+        self.assertEqual(job.reviewer, "myrepo-verifier")
+        self.assertEqual(
+            gitcmd.current_branch(self.verifier_folder()),
+            "task/refund",
+            "nothing moved",
+        )
+
+    def test_a_reopened_job_still_sends_review_to_a_verifier(self) -> None:
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        self.handover(job_id)
+        code, _, err = self.cli(
+            "ensure",
+            "myrepo",
+            "--role",
+            "maker",
+            "--name",
+            "myrepo-maker-2",
+            env=self.state_env(),
+        )
+        self.assertEqual(code, 0, err)
+        code, _, err = self.cli(
+            "job", "reopen", job_id, "--to", "myrepo-maker-2", env=self.state_env()
+        )
+        self.assertEqual(code, 0, err)
+        fix = self.save_something(self.repo_path / ".worktrees" / "myrepo-maker-2", "fix.py")
+        self.handover(job_id)
+
+        job = StateStore(self.state).get_job(job_id)
+        self.assertEqual(job.agent, "myrepo-maker-2")
+        self.assertEqual(job.reviewer, "myrepo-verifier")
+        code, _, err = self.cli(
+            "dispatch",
+            "myrepo-verifier",
+            "myrepo",
+            "scout: check the save",
+            "--job",
+            job_id,
+            env=self.state_env(),
+        )
+        self.assertEqual(code, 0, err)
+        task = self.only_task()
+        self.assertEqual(task["agent"], "myrepo-verifier")
+        self.assertEqual(task["commit"], fix[:7])
+
     def test_handover_split_keeps_the_reviewers_pane_beside_the_caller(self) -> None:
         # Reviewers are created through the same path. With --split the new pane
         # stays beside the caller instead of moving to a new tab.
