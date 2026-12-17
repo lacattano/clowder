@@ -91,6 +91,9 @@ class Config:
     # Unix only: the 1-minute load average per CPU. Windows has no such metric, and
     # its memory is already covered by the floors above.
     heavy_max_load: float | None = None
+    # How long a working agent may go with no state or report change before the
+    # roster flags it for a pane check. 0 switches that flag off.
+    agent_quiet_minutes: float = 20.0
 
     @property
     def floors(self) -> box.Floors:
@@ -167,6 +170,7 @@ class Config:
             "heavy_min_gpu_gib": self.heavy_min_gpu_gib,
             "heavy_min_hard_gib": self.heavy_min_hard_gib,
             "heavy_max_load": self.heavy_max_load,
+            "agent_quiet_minutes": self.agent_quiet_minutes,
         }
 
 
@@ -236,6 +240,7 @@ def load_config(explicit: str | Path | None = None) -> Config:
     worktree = _table(raw, "worktree", source)
     git = _table(raw, "git", source)
     gates = _table(raw, "gates", source)
+    agents = _table(raw, "agents", source)
 
     workspace_root = _opt_path(os.environ.get("CLOWDER_WORKSPACE") or workspace.get("root"))
 
@@ -360,6 +365,24 @@ def load_config(explicit: str | Path | None = None) -> Config:
     )
     heavy_max_load = _opt_number(gates.get("heavy_max_load"), "gates.heavy_max_load", source)
 
+    unknown_agents = set(agents) - {"quiet_minutes"}
+    if unknown_agents:
+        raise ConfigError(f"{source}: unknown agents keys: {sorted(unknown_agents)}")
+    env_quiet = os.environ.get("CLOWDER_AGENT_QUIET_MINUTES")
+    quiet_raw: object
+    if env_quiet is not None:
+        try:
+            quiet_raw = float(env_quiet)
+        except ValueError as exc:
+            raise ConfigError(
+                f"CLOWDER_AGENT_QUIET_MINUTES must be a number, got {env_quiet!r}"
+            ) from exc
+    else:
+        quiet_raw = agents.get("quiet_minutes", 20.0)
+    agent_quiet_minutes = _opt_number(quiet_raw, "agents.quiet_minutes", source)
+    if agent_quiet_minutes is None:
+        agent_quiet_minutes = 20.0
+
     return Config(
         home=home,
         source=source,
@@ -387,6 +410,7 @@ def load_config(explicit: str | Path | None = None) -> Config:
         heavy_min_gpu_gib=heavy_min_gpu_gib,
         heavy_min_hard_gib=heavy_min_hard_gib,
         heavy_max_load=heavy_max_load,
+        agent_quiet_minutes=agent_quiet_minutes,
     )
 
 

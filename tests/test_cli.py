@@ -5520,6 +5520,207 @@ class CliTest(unittest.TestCase):
         self.assertEqual(agents[0]["name"], "maker")
         self.assertEqual(agents[0]["session_file"], str(self.session_file))
 
+    def roster_state(
+        self,
+        agents: list[dict[str, object]],
+        panes: dict[str, object] | None = None,
+        pane_texts: dict[str, str] | None = None,
+    ) -> dict[str, object]:
+        path = write_fake_state(
+            self.root / "mux-state.json",
+            agents=agents,
+            panes=panes,
+            pane_texts=pane_texts,
+        )
+        return self.state_env(CLOWDER_FAKE_STATE=str(path))
+
+    def test_agents_lists_a_live_pane_the_agent_list_lacks(self) -> None:
+        orphan_cwd = str(self.repo_path / ".worktrees" / "tancat-maker-2")
+        env = self.roster_state(
+            [
+                {
+                    "name": "maker",
+                    "pane_id": "w9:p1",
+                    "cwd": str(self.repo_path),
+                    "status": "working",
+                    "session_file": str(self.session_file),
+                }
+            ],
+            panes={"w9:pH": {"cwd": orphan_cwd, "status": "working"}},
+        )
+        code, out, err = self.cli("agents", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("no agent label", out)
+        self.assertIn("w9:pH", out)
+        self.assertIn(orphan_cwd, out)
+        self.assertIn("herdr agent rename w9:pH <name>", out)
+        self.assertIn("herdr agent start <name> --kind pi --pane w9:pH", out)
+
+        payload = json.loads(self.cli("agents", "--json", env=env)[1])
+        orphans = payload["unlabelled_panes"]
+        self.assertEqual(len(orphans), 1)
+        self.assertEqual(orphans[0]["pane_id"], "w9:pH")
+        self.assertEqual(orphans[0]["cwd"], orphan_cwd)
+        self.assertEqual(orphans[0]["status_label"], "no agent label (working)")
+        self.assertIn("not guessed", orphans[0]["re_register"])
+        entry = next(a for a in payload["agents"] if a["pane_id"] == "w9:pH")
+        self.assertIsNone(entry["name"], "a name is never guessed from the folder")
+        self.assertFalse(entry["labeled"])
+
+    def test_board_live_lists_an_unlabelled_pane(self) -> None:
+        env = self.roster_state(
+            [
+                {
+                    "name": "maker",
+                    "pane_id": "w9:p1",
+                    "cwd": str(self.repo_path),
+                    "session_file": str(self.session_file),
+                }
+            ],
+            panes={"w9:pH": {"cwd": str(self.repo_path), "status": "working"}},
+        )
+        code, out, err = self.cli("board", "--live", env=env)
+        self.assertEqual(code, 0, err)
+        html = Path(out.strip()).read_text(encoding="utf-8")
+        self.assertIn("no agent label", html)
+        self.assertIn("w9:pH", html)
+
+    def test_start_names_idle_agents_with_nothing_in_flight(self) -> None:
+        env = self.roster_state(
+            [
+                {
+                    "name": "free-cat",
+                    "pane_id": "w9:p1",
+                    "cwd": str(self.repo_path),
+                    "status": "idle",
+                    "session_file": str(self.session_file),
+                },
+                {
+                    "name": "busy-cat",
+                    "pane_id": "w9:p2",
+                    "cwd": str(self.repo_path),
+                    "status": "working",
+                    "session_file": str(self.session_file),
+                },
+            ],
+            panes={"w9:pH": {"cwd": str(self.repo_path), "status": "working"}},
+        )
+        store = StateStore(self.state)
+        store.add(
+            Task(
+                id="t-0001",
+                question="q",
+                brief="b",
+                shape="ship",
+                agent="busy-cat",
+                repo="myrepo",
+                repo_path=str(self.repo_path),
+            )
+        )
+        store.save()
+        with mock.patch.object(box, "read", return_value=reading()):
+            code, out, err = self.cli("start", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("idle, nothing in flight: free-cat", out)
+        self.assertIn("no agent label", out)
+        self.assertIn("w9:pH", out)
+        idle_line = next(
+            line for line in out.splitlines() if "idle, nothing in flight:" in line
+        )
+        self.assertNotIn("busy-cat", idle_line)
+        with mock.patch.object(box, "read", return_value=reading()):
+            payload = json.loads(self.cli("start", "--json", env=env)[1])
+        self.assertEqual(payload["idle_agents"], ["free-cat"])
+
+        code, out, err = self.cli("agents", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("idle, nothing in flight: free-cat", out)
+
+    def quiet_state(
+        self, minutes_old: int, quiet_minutes: int | None = None
+    ) -> dict[str, object]:
+        if quiet_minutes is not None:
+            self.config = write_config(
+                self.root / f"quiet-{quiet_minutes}.toml",
+                workspace={"root": str(self.workspace)},
+                mux={"bin": str(self.launcher)},
+                sessions={"root": str(self.root / "sessions")},
+                state={"path": str(self.state)},
+                agents={"quiet_minutes": quiet_minutes},
+            )
+        old = to_iso(datetime.now(UTC) - timedelta(minutes=minutes_old))
+        store = StateStore(self.state)
+        store.add(
+            Task(
+                id="t-0001",
+                question="q",
+                brief="b",
+                shape="ship",
+                agent="maker",
+                repo="myrepo",
+                repo_path=str(self.repo_path),
+                created_at=old,
+                dispatched_at=old,
+            )
+        )
+        store.save()
+        return self.roster_state(
+            [
+                {
+                    "name": "maker",
+                    "pane_id": "w9:p1",
+                    "cwd": str(self.repo_path),
+                    "status": "working",
+                    "session_file": str(self.session_file),
+                }
+            ]
+        )
+
+    def test_agents_and_start_flag_a_working_agent_quiet_past_the_threshold(self) -> None:
+        env = self.quiet_state(minutes_old=25)
+        code, out, err = self.cli("agents", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("working, quiet for 25m - check the pane", out)
+        with mock.patch.object(box, "read", return_value=reading()):
+            code, out, err = self.cli("start", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("working, quiet for 25m - check the pane", out)
+        self.assertIn("quiet flag threshold: 20m", out)
+
+    def test_the_quiet_threshold_comes_from_the_config(self) -> None:
+        env = self.quiet_state(minutes_old=8, quiet_minutes=5)
+        with mock.patch.object(box, "read", return_value=reading()):
+            code, out, err = self.cli("start", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("working, quiet for 8m - check the pane", out)
+        self.assertIn("quiet flag threshold: 5m", out)
+
+    def test_agents_and_start_flag_a_lost_provider_connection(self) -> None:
+        env = self.roster_state(
+            [
+                {
+                    "name": "maker",
+                    "pane_id": "w9:p1",
+                    "cwd": str(self.repo_path),
+                    "status": "idle",
+                    "session_file": str(self.session_file),
+                }
+            ],
+            pane_texts={"w9:p1": "Working...\nError: connection lost"},
+        )
+        code, out, err = self.cli("agents", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("pane shows a lost connection (connection error) - check the pane", out)
+        self.assertNotIn("idle, nothing in flight: maker", out)
+        with mock.patch.object(box, "read", return_value=reading()):
+            code, out, err = self.cli("start", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("pane shows a lost connection (connection error) - check the pane", out)
+        idle_line = next(
+            line for line in out.splitlines() if "idle, nothing in flight:" in line
+        )
+        self.assertNotIn("maker", idle_line)
+
     def test_config_shows_resolved_paths(self) -> None:
         code, out, _ = self.cli("config", env=self.fake_env())
         self.assertEqual(code, 0)
@@ -9086,10 +9287,14 @@ class CliTest(unittest.TestCase):
         self.assertIn("its state was not read live", html, "no agent is called idle from state")
 
     def test_board_live_asks_the_multiplexer_once(self) -> None:
-        with mock.patch.object(cli.Mux, "list_agents", return_value=[]) as listed:
+        with (
+            mock.patch.object(cli.Mux, "list_agents", return_value=[]) as listed,
+            mock.patch.object(cli.Mux, "list_panes", return_value=[]) as panes,
+        ):
             code, _, err = self.cli("board", "--live", env=self.fake_env())
         self.assertEqual(code, 0, err)
         self.assertEqual(listed.call_count, 1, "one live read, not one per agent")
+        self.assertEqual(panes.call_count, 1, "one pane list read, not one per pane")
         html = (self.root / "board.html").read_text(encoding="utf-8")
         self.assertIn("roster read live", html)
         self.assertIn("No agents were found in the live roster.", html)

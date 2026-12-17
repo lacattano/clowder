@@ -8,6 +8,8 @@ Mimics only what clowder reads, and only the commands it runs:
     agent read <target> --source visible ...
     agent wait <target> [--until <state>] ...
     agent start <name> --kind <kind> --pane <id> [-- <arg>...]
+    pane list
+    pane read <pane_id> [...]
     bus peers
     bus send <target> <text>
     pane split --current --cwd <path> ...
@@ -190,6 +192,91 @@ def main(argv: list[str]) -> int:
                     found["editor"] = ""
                 _save(state)
         return _emit({"ok": True, "target": target, "chars": len(text)})
+
+    if argv[:2] == ["pane", "list"]:
+        if os.environ.get("CLOWDER_FAKE_PANE_LIST_FAIL") == "1":
+            print("boom", file=sys.stderr)
+            return 3
+        if _state_path() is None:
+            agent = _stateless_agent()
+            pane = {
+                "pane_id": agent["pane_id"],
+                "cwd": agent["cwd"],
+                "workspace_id": agent.get("workspace_id", ""),
+                "agent_status": agent["status"],
+                "focused": False,
+                "agent": "pi",
+                "agent_session": {"value": agent.get("session_file", "")},
+            }
+            return _emit(
+                {"id": "cli:pane:list", "result": {"panes": [pane]}, "type": "pane_list"}
+            )
+        state = _load()
+        agents = state.get("agents") or []
+        assert isinstance(agents, list)
+        raw_panes = state.get("panes") or {}
+        assert isinstance(raw_panes, dict)
+        panes: dict[str, dict[str, object]] = {}
+        for pane_id, value in raw_panes.items():
+            info = dict(value) if isinstance(value, dict) else {"cwd": value}
+            panes[str(pane_id)] = info
+        for agent in agents:
+            pane_id = str(agent.get("pane_id") or "")
+            if not pane_id:
+                continue
+            info = panes.setdefault(pane_id, {})
+            info.setdefault("cwd", agent.get("cwd") or "")
+            info.setdefault("status", agent.get("status") or "idle")
+            info.setdefault("session_file", agent.get("session_file") or "")
+            info.setdefault("workspace_id", agent.get("workspace_id") or "")
+            info.setdefault("agent", "pi")
+            info["has_agent"] = True
+        records = []
+        for pane_id, info in panes.items():
+            record: dict[str, object] = {
+                "pane_id": pane_id,
+                "cwd": info.get("cwd", ""),
+                "workspace_id": info.get("workspace_id", ""),
+                "agent_status": info.get("status", "unknown"),
+                "focused": bool(info.get("focused", False)),
+            }
+            if info.get("has_agent") or info.get("agent"):
+                record["agent"] = info.get("agent", "pi")
+            if info.get("session_file"):
+                record["agent_session"] = {"value": info["session_file"]}
+            if info.get("title"):
+                record["terminal_title"] = info["title"]
+            records.append(record)
+        return _emit({"id": "cli:pane:list", "result": {"panes": records}, "type": "pane_list"})
+
+    if argv[:2] == ["pane", "read"]:
+        if os.environ.get("CLOWDER_FAKE_PANE_READ_FAIL") == "1":
+            print("cannot read the pane", file=sys.stderr)
+            return 3
+        pane_id = argv[2] if len(argv) > 2 else ""
+        text: str | None = None
+        if _state_path() is not None:
+            state = _load()
+            texts = state.get("pane_texts") or {}
+            if isinstance(texts, dict) and pane_id in texts:
+                text = str(texts[pane_id])
+        if text is None:
+            env_text = os.environ.get("CLOWDER_FAKE_PANE_TEXT")
+            if env_text is not None:
+                stripped = env_text.strip()
+                if stripped.startswith("{"):
+                    try:
+                        mapping = json.loads(stripped)
+                    except json.JSONDecodeError:
+                        mapping = None
+                    if isinstance(mapping, dict):
+                        text = str(mapping.get(pane_id, ""))
+                if text is None:
+                    text = env_text
+        if text is None:
+            text = _snapshot(os.environ.get("CLOWDER_FAKE_INPUT", ""))
+        sys.stdout.write(text)
+        return 0
 
     if argv[:2] == ["pane", "split"]:
         if _state_path() is None:

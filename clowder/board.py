@@ -394,9 +394,9 @@ FILTER_SCRIPT = """
 
 @dataclass(frozen=True)
 class BoardAgent:
-    """One live agent, as the board shows it."""
+    """One live agent or unlabelled pane, as the board shows it."""
 
-    name: str
+    name: str | None
     pane_id: str | None = None
     status: str | None = None
     space: str | None = None
@@ -1756,7 +1756,7 @@ def render_board(
 
     agent_rows = [
         [
-            _e(agent.name),
+            _e(agent.name or "(no agent label)"),
             _e(agent.pane_id or "-"),
             _e(agent.status or "unknown"),
             _e(agent.place_label),
