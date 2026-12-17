@@ -109,10 +109,11 @@ def make_mux_launcher(directory: Path) -> Path:
 def write_fake_state(
     path: Path,
     agents: list[dict[str, object]] | None = None,
-    panes: dict[str, str] | None = None,
+    panes: dict[str, object] | None = None,
+    pane_texts: dict[str, str] | None = None,
 ) -> Path:
     """Seed the stand-in multiplexer with live agents, for the creating commands."""
-    payload = {
+    payload: dict[str, object] = {
         "agents": [
             {
                 "name": agent["name"],
@@ -128,6 +129,8 @@ def write_fake_state(
         "panes": panes or {},
         "next_pane": 10,
     }
+    if pane_texts:
+        payload["pane_texts"] = dict(pane_texts)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return path
 

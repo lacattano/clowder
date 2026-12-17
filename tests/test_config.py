@@ -179,6 +179,28 @@ class LoadConfigTest(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load_config(path)
 
+    def test_agent_quiet_minutes_defaults_and_can_be_set(self) -> None:
+        self.assertEqual(load_config(self.config_path).agent_quiet_minutes, 20.0)
+        path = write_config(self.root / "agents.toml", agents={"quiet_minutes": 7.5})
+        self.assertEqual(load_config(path).agent_quiet_minutes, 7.5)
+        with clean_env(CLOWDER_AGENT_QUIET_MINUTES="3"):
+            self.assertEqual(load_config(self.config_path).agent_quiet_minutes, 3.0)
+
+    def test_agent_quiet_minutes_must_be_a_non_negative_number(self) -> None:
+        path = write_config(self.root / "agents-bad.toml", agents={"quiet_minutes": "soon"})
+        with self.assertRaises(ConfigError) as caught:
+            load_config(path)
+        self.assertIn("agents.quiet_minutes", str(caught.exception))
+        negative = write_config(self.root / "agents-neg.toml", agents={"quiet_minutes": -1})
+        with self.assertRaises(ConfigError):
+            load_config(negative)
+
+    def test_unknown_agents_key_is_refused(self) -> None:
+        path = write_config(self.root / "agents-typo.toml", agents={"quiet_seconds": 5})
+        with self.assertRaises(ConfigError) as caught:
+            load_config(path)
+        self.assertIn("unknown agents keys", str(caught.exception))
+
     def test_as_dict_is_json_ready(self) -> None:
         import json
 

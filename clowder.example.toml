@@ -47,6 +47,12 @@ marker = true
 # writers. 0 refuses at once.
 # input_wait = 1.5
 
+[agents]
+# A working agent that has made no state or report change for this many minutes is
+# flagged in `clowder agents` and `clowder start` with a short check-the-pane line.
+# 0 switches the quiet flag off. CLOWDER_AGENT_QUIET_MINUTES overrides it.
+quiet_minutes = 20
+
 [bus]
 # The agent bus, when this machine has a shell command that can send on it. A
 # bus send never touches the input box, so it cannot collide with the owner.

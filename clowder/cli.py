@@ -22,7 +22,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from . import __version__, audit, box, gitcmd, liveboard, load, toolset
+from . import __version__, audit, box, gitcmd, liveboard, load, roster, toolset
 from . import catchup as catchup_mod
 from . import dependencies as dependencies_mod
 from . import handover as handover_doc
@@ -4836,46 +4836,82 @@ def _copy_cell(copy: gitcmd.CopyState | None, resting: Job | None) -> str:
     return copy.label()
 
 
+def _roster_health(
+    config: Config,
+    store: StateStore,
+    entries: Sequence[roster.RosterEntry],
+    mux: Mux,
+) -> list[tuple[roster.RosterEntry, list[str], bool]]:
+    """Read each pane's text once and judge idle capacity and health flags."""
+    quiet_seconds = max(0.0, config.agent_quiet_minutes) * 60.0
+    now_epoch = time.time()
+    judged: list[tuple[roster.RosterEntry, list[str], bool]] = []
+    for entry in entries:
+        text = mux.pane_text(entry.pane_id) if entry.pane_id else None
+        flags = roster.flags_for(
+            entry,
+            store,
+            quiet_seconds=quiet_seconds,
+            now_epoch=now_epoch,
+            pane_text=text,
+        )
+        idle = roster.is_idle(entry, store) and not flags
+        judged.append((entry, flags, idle))
+    return judged
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
     config, store = _context(args)
     mux = _configured_mux(config)
-    agents = mux.list_agents()
+    live = roster.collect(mux)
+    entries = live.entries
     # The config is read once per pane folder: it is what a session started now would
     # be given. Each session file says what that pane was given when its prompt was
     # last built. The two are compared and nothing is reloaded.
     configured: dict[str, list[toolset.Server]] = {}
     panes: dict[str, toolset.PaneTools] = {}
-    for agent in agents:
-        roots = _toolset_roots(agent.cwd)
+    for entry in entries:
+        roots = _toolset_roots(entry.cwd)
         key = "|".join(normalise(root) for root in roots)
         if key not in configured:
             configured[key] = toolset.configured(toolset.PI_HOME, roots)
-        panes[agent.name] = toolset.compare(toolset.loaded(agent.session_path), configured[key])
-    behind = [agent for agent in agents if panes[agent.name].stale]
+        panes[entry.key] = toolset.compare(toolset.loaded(entry.session_path), configured[key])
+    health = _roster_health(config, store, entries, mux)
+    health_by_key = {entry.key: (flags, idle) for entry, flags, idle in health}
+    behind = [entry for entry in entries if panes[entry.key].stale]
     unknown = [
-        agent
-        for agent in agents
-        if panes[agent.name].loaded.note and not panes[agent.name].loaded.servers
+        entry
+        for entry in entries
+        if panes[entry.key].loaded.note and not panes[entry.key].loaded.servers
     ]
     every = sorted({server.name for servers in configured.values() for server in servers})
+    idle_agents = [entry for entry, _flags, idle in health if idle]
+    unlabelled = [entry for entry in entries if not entry.labeled]
 
     if args.json:
         described: list[dict[str, object]] = []
-        for agent in agents:
-            copy = gitcmd.describe_copy(agent.cwd) if agent.cwd else None
+        for entry in entries:
+            copy = gitcmd.describe_copy(entry.cwd) if entry.cwd else None
             resting = (
-                _resting_space(store, agent.cwd) if copy is not None and copy.detached else None
+                _resting_space(store, entry.cwd) if copy is not None and copy.detached else None
             )
-            tools = panes[agent.name]
+            tools = panes[entry.key]
+            flags, idle = health_by_key[entry.key]
             described.append(
                 {
-                    "name": agent.name,
-                    "pane_id": agent.pane_id,
-                    "cwd": agent.cwd,
-                    "status": agent.status,
-                    "session_file": agent.session_path,
-                    "focused": agent.focused,
+                    "name": entry.name,
+                    "labeled": entry.labeled,
+                    "label": entry.label,
+                    "pane_id": entry.pane_id,
+                    "cwd": entry.cwd,
+                    "status": entry.status,
+                    "status_label": entry.status_label,
+                    "session_file": entry.session_path,
+                    "focused": entry.focused,
                     "resting_job": resting.id if resting else None,
+                    "idle": idle,
+                    "flags": flags,
+                    "re_register": roster.re_register_help(entry),
                     "copy": (
                         {
                             "branch": copy.branch,
@@ -4903,35 +4939,61 @@ def cmd_agents(args: argparse.Namespace) -> int:
             {
                 "agents": described,
                 "mcp_configured": every,
-                "mcp_behind": [agent.name for agent in behind],
+                "mcp_behind": [entry.key for entry in behind],
+                "idle_agents": [entry.name for entry in idle_agents],
+                "unlabelled_panes": [
+                    {
+                        "pane_id": entry.pane_id,
+                        "cwd": entry.cwd,
+                        "status_label": entry.status_label,
+                        "re_register": roster.re_register_help(entry),
+                    }
+                    for entry in unlabelled
+                ],
+                "roster_pane_error": live.pane_error,
             }
         )
         return 0
 
-    if not agents:
+    if not entries:
         print("no agents")
         return 0
-    rows = [["NAME", "PANE", "STATUS", "COPY", "TOOLS", "FOLDER"]]
-    for agent in agents:
-        copy = gitcmd.describe_copy(agent.cwd) if agent.cwd else None
+    rows = [["NAME", "PANE", "STATUS", "FLAGS", "COPY", "TOOLS", "FOLDER"]]
+    for entry in entries:
+        copy = gitcmd.describe_copy(entry.cwd) if entry.cwd else None
         resting = (
-            _resting_space(store, agent.cwd) if copy is not None and copy.detached else None
+            _resting_space(store, entry.cwd) if copy is not None and copy.detached else None
         )
+        flags, _idle = health_by_key[entry.key]
         rows.append(
             [
-                agent.name,
-                agent.pane_id or "-",
-                agent.status or "-",
+                entry.label,
+                entry.pane_id or "-",
+                entry.status_label,
+                "; ".join(flags) or "-",
                 _copy_cell(copy, resting),
-                _tools_cell(panes[agent.name]),
-                _clip(agent.cwd or "-", 40),
+                _tools_cell(panes[entry.key]),
+                _clip(entry.cwd or "-", 40),
             ]
         )
     print(_column(rows))
+    if live.pane_error:
+        print(f"\npane list: could not be read ({live.pane_error}); agent list only was shown.")
+    if unlabelled:
+        print(f"\nno agent label: {len(unlabelled)} live pane(s) are not in the agent list.")
+        for entry in unlabelled:
+            print(
+                f"  {entry.pane_id or '-'} ({entry.cwd or 'unreported'}): {entry.status_label}"
+            )
+            help_line = roster.re_register_help(entry)
+            if help_line:
+                print(f"    {help_line}")
+    if idle_agents:
+        print(f"\nidle, nothing in flight: {', '.join(e.name or e.key for e in idle_agents)}")
     if behind or unknown:
         if behind:
             print(
-                f"\ntools: {len(behind)} of {len(agents)} pane(s) are behind the MCP "
+                f"\ntools: {len(behind)} of {len(entries)} pane(s) are behind the MCP "
                 "config, because a session's tool list is fixed when its prompt is built."
             )
         else:
@@ -4941,15 +5003,15 @@ def cmd_agents(args: argparse.Namespace) -> int:
                 f"  {len(unknown)} pane(s) have no readable session, so their tools are "
                 "unknown."
             )
-        named = {agent.name for agent in behind}
-        for agent in behind:
-            pane = agent.pane_id or "no pane"
-            print(f"  {agent.name} ({pane}): {_tools_sentence(panes[agent.name])}")
-        for agent in unknown:
-            if agent.name in named:
+        named = {entry.key for entry in behind}
+        for entry in behind:
+            pane = entry.pane_id or "no pane"
+            print(f"  {entry.label} ({pane}): {_tools_sentence(panes[entry.key])}")
+        for entry in unknown:
+            if entry.key in named:
                 continue
-            pane = agent.pane_id or "no pane"
-            print(f"  {agent.name} ({pane}): {_tools_sentence(panes[agent.name])}")
+            pane = entry.pane_id or "no pane"
+            print(f"  {entry.label} ({pane}): {_tools_sentence(panes[entry.key])}")
     else:
         listed = ", ".join(every) if every else "no servers"
         print(
@@ -5872,10 +5934,10 @@ def _scratch_board_state(config: Config, store: StateStore) -> bool:
 
 
 def _board_agents(config: Config, timeout_s: float = 15.0):
-    """The live agents and their spaces. Best effort: the page works with none."""
+    """The live roster and its spaces. Best effort: the page works with none."""
     mux = _configured_mux(config)
     try:
-        live = mux.list_agents(timeout_s)
+        live = roster.collect(mux, timeout_s)
     except MuxError as exc:
         return (
             [],
@@ -5884,14 +5946,14 @@ def _board_agents(config: Config, timeout_s: float = 15.0):
         )
 
     agents: list[BoardAgent] = []
-    for agent in live:
-        copy = gitcmd.describe_copy(agent.cwd) if agent.cwd else None
+    for entry in live.entries:
+        copy = gitcmd.describe_copy(entry.cwd) if entry.cwd else None
         agents.append(
             BoardAgent(
-                name=agent.name,
-                pane_id=agent.pane_id,
-                status=agent.status,
-                space=agent.cwd,
+                name=entry.name,
+                pane_id=entry.pane_id,
+                status=entry.status_label if not entry.labeled else entry.status,
+                space=entry.cwd,
                 branch=copy.branch if copy else None,
                 commit=copy.commit if copy else None,
                 saved=(not copy.dirty) if copy else True,
@@ -5899,7 +5961,13 @@ def _board_agents(config: Config, timeout_s: float = 15.0):
                 detached=copy.detached if copy else False,
             )
         )
-    return agents, True, None
+    note = None
+    if live.pane_error:
+        note = (
+            f"The pane list could not be read ({live.pane_error}), so live panes with no "
+            "agent label may be missing."
+        )
+    return agents, True, note
 
 
 def cmd_state_repair(args: argparse.Namespace) -> int:
@@ -6656,6 +6724,20 @@ def cmd_start(args: argparse.Namespace) -> int:
     repeated = [defect for defect in entries if defect.needs_action(_open_job_ids(store))]
     recent = recently_seen(entries, RECENT_DEFECT_DAYS)
 
+    # The live roster is best effort: a multiplexer that cannot be reached must not
+    # stop the record from printing. It carries idle capacity and health flags.
+    mux = _configured_mux(config)
+    roster_error: str | None = None
+    roster_health: list[tuple[roster.RosterEntry, list[str], bool]] = []
+    try:
+        live = roster.collect(mux)
+        roster_error = live.pane_error
+        roster_health = _roster_health(config, store, live.entries, mux)
+    except MuxError as exc:
+        roster_error = str(exc)
+    idle_health = [entry for entry, _flags, idle in roster_health if idle]
+    unlabelled = [entry for entry, _flags, _idle in roster_health if not entry.labeled]
+
     if args.json:
         _emit_json(
             {
@@ -6687,6 +6769,32 @@ def cmd_start(args: argparse.Namespace) -> int:
                 "repeated_defects": [defect.id for defect in repeated],
                 "recent_defects": [defect.id for defect in recent],
                 "defects_error": defect_error,
+                "roster": [
+                    {
+                        "name": entry.name,
+                        "labeled": entry.labeled,
+                        "label": entry.label,
+                        "pane_id": entry.pane_id,
+                        "cwd": entry.cwd,
+                        "status": entry.status,
+                        "status_label": entry.status_label,
+                        "idle": idle,
+                        "flags": flags,
+                        "re_register": roster.re_register_help(entry),
+                    }
+                    for entry, flags, idle in roster_health
+                ],
+                "idle_agents": [entry.name for entry in idle_health],
+                "unlabelled_panes": [
+                    {
+                        "pane_id": entry.pane_id,
+                        "cwd": entry.cwd,
+                        "status_label": entry.status_label,
+                        "re_register": roster.re_register_help(entry),
+                    }
+                    for entry in unlabelled
+                ],
+                "roster_error": roster_error,
             }
         )
         return RECORD_UNREADABLE if defect_error is not None else 0
@@ -6727,6 +6835,42 @@ def cmd_start(args: argparse.Namespace) -> int:
     # What the box has left, so a step that waits says why. This is the same line the
     # board carries; `clowder box` prints the numbers behind it.
     print(f"{INDENT}{box.summary(box.read(), steps, config.floors)}")
+
+    print(f"\nlive roster: {len(roster_health)} pane(s)")
+    if roster_error:
+        print(f"{INDENT}could not be read fully: {roster_error}")
+    for entry, flags, _idle in roster_health:
+        if not entry.labeled and flags:
+            print(
+                f"{INDENT}- {entry.label} ({entry.pane_id or 'no pane'}, "
+                f"{entry.status_label}): {'; '.join(flags)}"
+            )
+    for entry, _flags, _idle in roster_health:
+        if entry.labeled:
+            continue
+        print(
+            f"{INDENT}- {entry.label} {entry.pane_id or '-'} "
+            f"({entry.cwd or 'unreported'}): {entry.status_label}"
+        )
+        help_line = roster.re_register_help(entry)
+        if help_line:
+            print(f"{INDENT}  {help_line}")
+    for entry, flags, _idle in roster_health:
+        if entry.labeled and flags:
+            print(f"{INDENT}- {entry.label}: {'; '.join(flags)}")
+    if idle_health:
+        print(
+            f"{INDENT}idle, nothing in flight: "
+            f"{', '.join(entry.label for entry in idle_health)}"
+        )
+    else:
+        print(f"{INDENT}idle, nothing in flight: (none)")
+    quiet_note = (
+        f"quiet flag threshold: {config.agent_quiet_minutes:g}m"
+        if config.agent_quiet_minutes > 0
+        else "quiet flag disabled"
+    )
+    print(f"{INDENT}{quiet_note}")
 
     print(f"\nqueue: {queued} item(s) waiting to be sent")
 

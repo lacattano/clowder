@@ -14,6 +14,7 @@ from clowder.mux import (
     MuxResult,
     input_line,
     parse_agent_list,
+    parse_pane_list,
     parse_peer_addresses,
     peer_joined,
     reply_pane_id,
@@ -227,6 +228,40 @@ class PeerListTest(unittest.TestCase):
         self.assertFalse(peer_joined(parse_peer_addresses("(none)"), "maker"))
 
 
+# Captured from `herdr pane list`, trimmed to one named pane and one orphan pane.
+REAL_PANE_PAYLOAD = """
+{"id":"cli:pane:list","result":{"panes":[
+ {"agent":"pi","agent_session":{"agent":"pi","kind":"path","source":"herdr:pi",
+  "value":"C:\\\\Users\\\\me\\\\.pi\\\\agent\\\\sessions\\\\--a--\\\\x.jsonl"},
+  "agent_status":"working","cwd":"C:\\\\Users\\\\me\\\\code\\\\myrepo","focused":false,
+  "pane_id":"w1:p6","terminal_title_stripped":"maker - On","workspace_id":"w1"},
+ {"agent_status":"unknown","cwd":"C:\\\\Users\\\\me\\\\code\\\\myrepo\\\\.worktrees\\\\orphan",
+  "focused":false,"pane_id":"w1:pH",
+  "terminal_title_stripped":"powershell.exe","workspace_id":"w1"}
+],"type":"pane_list"}}
+"""
+
+
+class ParsePaneListTest(unittest.TestCase):
+    def test_reads_the_real_shape_including_a_nameless_pane(self) -> None:
+        panes = parse_pane_list(REAL_PANE_PAYLOAD)
+        self.assertEqual([pane.pane_id for pane in panes], ["w1:p6", "w1:pH"])
+        self.assertEqual(panes[0].status, "working")
+        self.assertEqual(panes[0].agent_kind, "pi")
+        self.assertTrue((panes[0].session_path or "").endswith("x.jsonl"))
+        self.assertIsNone(panes[1].agent_kind)
+        self.assertEqual(panes[1].status, "unknown")
+        self.assertTrue(panes[1].cwd.endswith("orphan"))
+
+    def test_no_panes_list_is_an_error(self) -> None:
+        with self.assertRaises(MuxError):
+            parse_pane_list('{"result": {"something_else": []}}')
+
+    def test_non_json_is_an_error(self) -> None:
+        with self.assertRaises(MuxError):
+            parse_pane_list("herdr: no server running")
+
+
 class ParseAgentListTest(unittest.TestCase):
     def test_reads_the_real_shape(self) -> None:
         agents = parse_agent_list(REAL_PAYLOAD)
@@ -272,6 +307,30 @@ class RealProcessTest(unittest.TestCase):
         mux = Mux(str(self.launcher), ("agent", "prompt", "{agent}", "{brief}"))
         agents = mux.list_agents()
         self.assertEqual([a.name for a in agents], ["maker"])
+
+    def test_list_panes_reads_a_orphan_pane_the_agent_list_lacks(self) -> None:
+        state = write_fake_state(
+            Path(self.tmp.name) / "mux.json",
+            agents=[{"name": "maker", "pane_id": "w1:p1", "cwd": str(self.tmp.name)}],
+            panes={"w1:pH": {"cwd": "C:/code/myrepo/.worktrees/orphan", "status": "working"}},
+        )
+        mux = Mux(str(self.launcher), ("agent", "prompt", "{agent}", "{brief}"))
+        with clean_env(CLOWDER_FAKE_STATE=str(state)):
+            panes = mux.list_panes()
+        self.assertEqual(sorted(pane.pane_id for pane in panes), ["w1:p1", "w1:pH"])
+        orphan = next(pane for pane in panes if pane.pane_id == "w1:pH")
+        self.assertEqual(orphan.status, "working")
+        self.assertIsNone(orphan.agent_kind)
+
+    def test_pane_text_reads_the_fake_panes_visible_output(self) -> None:
+        state = write_fake_state(
+            Path(self.tmp.name) / "mux.json",
+            agents=[{"name": "maker", "pane_id": "w1:p1", "cwd": str(self.tmp.name)}],
+            pane_texts={"w1:pH": "Error: connection lost"},
+        )
+        mux = Mux(str(self.launcher), ("agent", "prompt", "{agent}", "{brief}"))
+        with clean_env(CLOWDER_FAKE_STATE=str(state)):
+            self.assertEqual(mux.pane_text("w1:pH"), "Error: connection lost")
 
     def test_prompt_success(self) -> None:
         mux = Mux(str(self.launcher), ("agent", "prompt", "{agent}", "{brief}"))

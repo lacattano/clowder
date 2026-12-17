@@ -38,6 +38,24 @@ class AgentInfo:
 
 
 @dataclass(frozen=True)
+class PaneInfo:
+    """One live pane as the multiplexer's pane list sees it.
+
+    A pane can exist without a named agent after a multiplexer crash or restart. Its
+    pane id and folder are still real, so the roster keeps it.
+    """
+
+    pane_id: str
+    cwd: str | None = None
+    workspace_id: str | None = None
+    status: str | None = None
+    session_path: str | None = None
+    focused: bool = False
+    agent_kind: str | None = None
+    terminal_title: str | None = None
+
+
+@dataclass(frozen=True)
 class MuxResult:
     """What happened when a prompt was submitted."""
 
@@ -192,6 +210,42 @@ class Mux:
             if agent.name == name:
                 return agent
         return None
+
+    def list_panes(self, timeout_s: float = 15.0) -> list[PaneInfo]:
+        """Ask the multiplexer for every live pane, named or not."""
+        argv = [self.binary, "pane", "list"]
+        result = self._run(argv, timeout_s)
+        if not result.ok:
+            raise MuxError(f"{' '.join(argv)}: {result.error_text()}")
+        return parse_pane_list(result.stdout)
+
+    def pane_text(
+        self,
+        pane_id: str,
+        timeout_s: float = 15.0,
+        source: str = "visible",
+        lines: int | None = None,
+    ) -> str | None:
+        """The visible text of a pane, or None when it cannot be read."""
+        argv = [
+            self.binary,
+            "pane",
+            "read",
+            pane_id,
+            "--source",
+            source,
+            "--format",
+            "text",
+        ]
+        if lines is not None:
+            argv.extend(["--lines", str(lines)])
+        try:
+            result = self._run(argv, timeout_s)
+        except MuxError:
+            return None
+        if not result.ok:
+            return None
+        return result.stdout
 
     # -- creating topology -------------------------------------------------
 
@@ -649,6 +703,38 @@ def parse_agent_list(output: str) -> list[AgentInfo]:
     return agents
 
 
+def parse_pane_list(output: str) -> list[PaneInfo]:
+    """Read the multiplexer's pane list. Any wrapper carrying a `panes` list works."""
+    payload = _first_json(output)
+    if payload is None:
+        raise MuxError("pane list did not return JSON; cannot read live panes")
+    records = _find_named_list(payload, "panes")
+    if records is None:
+        raise MuxError("pane list JSON had no 'panes' list")
+    panes: list[PaneInfo] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        pane_id = record.get("pane_id")
+        if not isinstance(pane_id, str) or not pane_id:
+            continue
+        panes.append(
+            PaneInfo(
+                pane_id=pane_id,
+                cwd=_opt_str(record.get("cwd")),
+                workspace_id=_opt_str(record.get("workspace_id")),
+                status=_opt_str(record.get("agent_status") or record.get("status")),
+                session_path=_session_path(record),
+                focused=bool(record.get("focused", False)),
+                agent_kind=_opt_str(record.get("agent")),
+                terminal_title=_opt_str(
+                    record.get("terminal_title_stripped") or record.get("terminal_title")
+                ),
+            )
+        )
+    return panes
+
+
 def _first_json(output: str) -> object | None:
     text = output.strip()
     if not text:
@@ -669,19 +755,23 @@ def _first_json(output: str) -> object | None:
 
 
 def _find_agents(node: object, depth: int = 0) -> list[object] | None:
+    return _find_named_list(node, "agents", depth)
+
+
+def _find_named_list(node: object, key: str, depth: int = 0) -> list[object] | None:
     if depth > 6:
         return None
     if isinstance(node, dict):
-        found = node.get("agents")
+        found = node.get(key)
         if isinstance(found, list):
             return found
         for value in node.values():
-            hit = _find_agents(value, depth + 1)
+            hit = _find_named_list(value, key, depth + 1)
             if hit is not None:
                 return hit
     elif isinstance(node, list):
         for value in node:
-            hit = _find_agents(value, depth + 1)
+            hit = _find_named_list(value, key, depth + 1)
             if hit is not None:
                 return hit
     return None
