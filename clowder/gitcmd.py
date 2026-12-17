@@ -13,7 +13,7 @@ import json
 import os
 import shlex
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -247,19 +247,24 @@ def count_commits(path: str | Path, rev_range: str) -> int:
 
 
 def writer_commits_since(
-    path: str | Path, passed: str, tip: str, exclude: str | None = None
+    path: str | Path,
+    passed: str,
+    tip: str,
+    exclude: str | Sequence[str] | None = None,
 ) -> int | None:
     """Commits after `passed` that are writer content, not the base coming in.
 
     `passed..tip` minus the merge commits and minus everything reachable from
-    `exclude`: a forward base merge leaves 0, and any writer commit - appended or
-    rewritten - leaves more. When `exclude` is None nothing is subtracted, so a
-    missing remote-tracking base over-refuses rather than failing open. None when
-    git cannot tell.
+    `exclude` (one ref or several, e.g. origin/<base> and origin/main): a forward
+    base merge leaves 0, and any writer commit - appended or rewritten - leaves
+    more. When `exclude` is None or empty nothing is subtracted, so a missing
+    remote-tracking base over-refuses rather than failing open. None when git
+    cannot tell.
     """
     args = ["rev-list", "--count", "--no-merges", f"{passed}..{tip}"]
-    if exclude:
-        args += ["--not", exclude]
+    excludes = [exclude] if isinstance(exclude, str) else list(exclude or ())
+    if excludes:
+        args += ["--not", *excludes]
     answer = try_git(path, *args)
     if answer is None:
         return None

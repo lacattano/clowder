@@ -3642,6 +3642,37 @@ class CliTest(unittest.TestCase):
         self.assertIn("moved past the commit the owner passed", err)
         merge.assert_not_called()
 
+    def test_merge_allows_main_merged_into_a_feature_base_after_the_pass(self) -> None:
+        # d-0366: a job opened on a feature branch, then synced with main, had main's
+        # own commits counted as writer work because only origin/<feature> was
+        # excluded. Main's commits are the base coming in, never writer content.
+        origin = self.add_origin_at_head()
+        gitcmd.run_git(self.repo_path, "switch", "-c", "task/base-feature")
+        (self.repo_path / "base-feature.txt").write_text("base\n", encoding="utf-8")
+        gitcmd.run_git(self.repo_path, "add", "base-feature.txt")
+        gitcmd.run_git(self.repo_path, "commit", "-m", "feature base")
+        gitcmd.run_git(self.repo_path, "push", "-u", "origin", "task/base-feature")
+        gitcmd.run_git(self.repo_path, "switch", "main")
+
+        job_id, maker_folder = self.open_a_job(extra=("--base", "task/base-feature"))
+        self.save_as_crew(maker_folder)
+        self.handover(job_id)
+        self.advance_origin(origin)
+        gitcmd.fetch(self.repo_path)
+        holder = self.holder_folder(job_id)
+        identity = gitcmd.Identity("clowder-bot", "94532220+lacattano@users.noreply.github.com")
+        ok, conflicts = gitcmd.merge_branch(
+            holder, "origin/main", "Merge origin/main into task/refund", identity
+        )
+        self.assertTrue(ok, conflicts)
+        self.owner_pass(job_id)
+        self.merge_word(job_id)
+
+        with mock.patch.object(cli, "_merge_pull_request") as merge:
+            code, _, err = self.cli("job", "merge", job_id, "--pr", "9", env=self.state_env())
+        self.assertEqual(code, 0, err)
+        merge.assert_called_once()
+
     def test_merge_is_refused_when_the_pass_commit_is_not_an_ancestor(self) -> None:
         self.add_origin_at_head()
         job_id, maker_folder = self.open_a_job()
