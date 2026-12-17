@@ -245,10 +245,14 @@ def open_steps(store: StateStore, name: str) -> list[str]:
 
 
 def is_idle(entry: RosterEntry, store: StateStore) -> bool:
-    """An idle named agent holding no open step: capacity waiting for work."""
+    """A named agent that is free and holds no open step: capacity waiting for work.
+
+    herdr reports a finished agent as `done`, while a resting agent is `idle`; both
+    are free for more work. `working` and `blocked` are not.
+    """
     if not entry.labeled or not entry.name:
         return False
-    if (entry.status or "").lower() != "idle":
+    if (entry.status or "").lower() not in ("idle", "done"):
         return False
     return not open_steps(store, entry.name)
 

@@ -190,6 +190,16 @@ class HealthTest(unittest.TestCase):
         unlabeled = roster.RosterEntry(name=None, pane_id="w1:pH", status="idle")
         self.assertFalse(roster.is_idle(unlabeled, self.store))
 
+    def test_is_idle_accepts_done_and_refuses_working_or_blocked(self) -> None:
+        # herdr reports a finished agent as `done`, not `idle`; both are free.
+        done = roster.RosterEntry(name="maker", pane_id="w1:p1", status="done")
+        self.assertTrue(roster.is_idle(done, self.store))
+        self.store.add(self.task())
+        self.assertFalse(roster.is_idle(done, self.store), "an open step is not free")
+        for status in ("working", "blocked", "unknown", ""):
+            entry = roster.RosterEntry(name="maker", pane_id="w1:p1", status=status)
+            self.assertFalse(roster.is_idle(entry, self.store), status)
+
 
 if __name__ == "__main__":
     unittest.main()

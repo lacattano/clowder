@@ -5636,6 +5636,42 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("idle, nothing in flight: free-cat", out)
 
+    def test_start_and_agents_name_a_done_agent_as_idle_capacity(self) -> None:
+        # herdr marks a finished agent `done`; it must still show as capacity.
+        env = self.roster_state(
+            [
+                {
+                    "name": "done-cat",
+                    "pane_id": "w9:p1",
+                    "cwd": str(self.repo_path),
+                    "status": "done",
+                    "session_file": str(self.session_file),
+                },
+                {
+                    "name": "blocked-cat",
+                    "pane_id": "w9:p2",
+                    "cwd": str(self.repo_path),
+                    "status": "blocked",
+                    "session_file": str(self.session_file),
+                },
+            ]
+        )
+        with mock.patch.object(box, "read", return_value=reading()):
+            code, out, err = self.cli("start", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("idle, nothing in flight: done-cat", out)
+        idle_line = next(
+            line for line in out.splitlines() if "idle, nothing in flight:" in line
+        )
+        self.assertNotIn("blocked-cat", idle_line)
+        with mock.patch.object(box, "read", return_value=reading()):
+            payload = json.loads(self.cli("start", "--json", env=env)[1])
+        self.assertEqual(payload["idle_agents"], ["done-cat"])
+
+        code, out, err = self.cli("agents", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("idle, nothing in flight: done-cat", out)
+
     def quiet_state(
         self, minutes_old: int, quiet_minutes: int | None = None
     ) -> dict[str, object]:
