@@ -4253,13 +4253,37 @@ def _crew_identity(config: Config) -> gitcmd.Identity:
     return gitcmd.Identity(config.git_name, config.git_email)
 
 
-def _require_pass_commit(job: Job) -> None:
+def _pass_exclude_refs(job: Job, config: Config) -> list[str]:
+    """Remote-tracking refs whose commits are base coming in, not writer work.
+
+    The job's own base is always one. When the job was opened on another branch,
+    the repo's base branch (main, master, ...) can be merged into it later, and
+    its own commits are base coming in too. A missing own-base ref returns [] so
+    an appended writer commit is still counted: over-refusing, never failing open.
+    """
+    primary = f"origin/{job.base}"
+    if gitcmd.commit_of(job.worktree, primary) is None:
+        return []
+    excludes = [primary]
+    try:
+        default_base = gitcmd.resolve_base(job.repo_path, config.worktree_base)
+    except GitError:
+        default_base = "main"
+    if default_base != job.base:
+        default_ref = f"origin/{default_base}"
+        if gitcmd.commit_of(job.worktree, default_ref) is not None:
+            excludes.append(default_ref)
+    return excludes
+
+
+def _require_pass_commit(job: Job, config: Config) -> None:
     """The owner's pass is bound to a commit; the branch must not outrun it.
 
     A forward base merge is the only legitimate move after a pass: it adds a merge
-    commit whose other parent is origin/<base>, and no writer content. A writer
-    commit after the pass, appended or rewritten, is content the owner has not
-    seen, and the pass is stale.
+    commit whose other parent is origin/<base>, and no writer content. When the job
+    was based on another branch, origin/<default base> (main) may be merged in too.
+    A writer commit after the pass, appended or rewritten, is content the owner has
+    not seen, and the pass is stale.
     """
     if not job.pass_commit:
         return
@@ -4271,8 +4295,7 @@ def _require_pass_commit(job: Job) -> None:
         # absent (pruned, renamed, never fetched) nothing is subtracted, so an
         # appended writer commit is still counted: over-refusing, never failing
         # open.
-        remote_base = f"origin/{job.base}"
-        exclude = remote_base if gitcmd.commit_of(job.worktree, remote_base) else None
+        exclude = _pass_exclude_refs(job, config)
         stray = gitcmd.writer_commits_since(job.worktree, job.pass_commit, tip, exclude)
         stale = stray != 0
     if not stale:
@@ -4359,7 +4382,7 @@ def cmd_job_merge(args: argparse.Namespace) -> int:
     # is bound to a commit, so the branch must not have outrun it since he answered.
     _require_pass(job, f"merged with pull request {args.pr}")
     _require_merge_word(job)
-    _require_pass_commit(job)
+    _require_pass_commit(job, config)
     # Gate 2, the backstop: a merge lands code a reviewer checked, not only code the
     # owner passed. The primary gate is at the worker's report; this one catches the
     # paths that skip it, and a waiver is recorded rather than assumed.
