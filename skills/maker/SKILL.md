@@ -47,11 +47,9 @@ clowder job handover <job-id> --to verifier
 Before you report, run it. It refuses unsaved work by name. A conflict is yours to settle on
 your branch, and then you sync again; the rules for the handover and the merge are in
 `/skill:crew` ("Branches are append-only") and in `/skill:dispatching-work`. If the command
-refuses, report the refusal. Do not work around it.
-
-A refusal is an answer, not a step to route around. The reviewer holds the branch the handover
-moved, so a report sent without a handover is a report about code nobody can check. A review
-that sends the change back runs `job reopen`, which puts the branch in your space again.
+refuses, report the refusal. The reviewer holds the branch the handover moved, so a report
+sent without a handover is a report about code nobody can check. A review that sends the
+change back runs `job reopen`, which puts the branch in your space again.
 
 ## The report
 

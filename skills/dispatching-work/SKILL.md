@@ -275,8 +275,8 @@ clowder dispatch myrepo-verifier myrepo "scout: run the unit tests and report" -
 - A job with no commits of its own yet has nothing to hand over, and that is refused too.
 - A reviewer holds one change at a time. A second handover to the same reviewer is refused,
   naming the job it holds; the first must merge or go back first.
-- A step sent to a folder that is not on the job's branch is refused. Do not work around it. Run
-  `job handover` first, so that a report is about the code you think it is about.
+- A step sent to a folder that is not on the job's branch is refused. Run `job handover` first,
+  so that a report is about the code you think it is about.
 - All of this is on the user's disk. **Nothing is pushed between agents.**
 - One reviewer serves a repo. `job handover` makes one there if the repo has none, and reuses the
   one it finds. It checks the change, finishes the chain and walks the owner through it when he
@@ -446,7 +446,7 @@ Dispatch never types over the owner. If it is configured with a bus send command
 is joined, the brief goes over the bus and the input box is not touched. Otherwise it reads the
 pane's input box first: if the owner left text there, it waits a moment, then refuses rather
 than merge the two. A refusal means the brief was not sent and nothing was recorded - ask the
-owner to send or clear what he was writing, then dispatch again. Do not work around it.
+owner to send or clear what he was writing, then dispatch again.
 
 A slash command sent through the agent prompt arrives as a message, not as a command: the agent
 answers it and the session stays. The front door acts on a pane from its side by typing the command

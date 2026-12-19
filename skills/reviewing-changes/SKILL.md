@@ -74,7 +74,7 @@ the work does not go back to it for the push.
 1. Sync the branch with the base: `clowder job sync <job-id>`. It merges, it never rebases.
 2. Push with `clowder job publish <job-id>` and open the pull request. The publish gate is your
    recorded review, not the owner's pass: the push is what makes CI run, and he reads that.
-3. Watch every check to the end. A check still running is not a pass.
+3. Watch every check to the end.
 4. Report the result to the front door: green, with the number of checks, or the red one with
    the line that failed.
 
@@ -86,8 +86,7 @@ The reviewer stays the reviewer, so naming the current reviewer is refused.
 The front door records the owner's pass from that report, and his merge word with it.
 You do not record either: they are his, and the tool refuses a worker's name. Once both are on
 the record and the checks are green, you merge - `clowder job merge <job-id> --pr NUMBER`. If
-the tool refuses, stop and say why; never work around it. A red check needs a fresh pass after
-the fix.
+the tool refuses, report the refusal. A red check needs a fresh pass after the fix.
 
 ## The four owner questions (the deeper walk)
 
