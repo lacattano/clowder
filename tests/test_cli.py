@@ -989,7 +989,12 @@ class CliTest(unittest.TestCase):
         self.assertEqual(task["decision_answer"], "14 days")
         self.assertTrue(task["decision_answered_at"])
         page = (self.root / "board.html").read_text(encoding="utf-8")
-        self.assertNotIn("14 days or 30?", page, "an answered decision leaves his section")
+        self.assertNotIn(
+            "14 days or 30?", board_part(page, "needs"), "answered leaves his section"
+        )
+        card = page.split("id='card-task-t-0001'", 1)[1].split("</td>", 1)[0]
+        self.assertIn("14 days or 30?", card, "the answered question stays on the card")
+        self.assertIn("Answer: 14 days", card)
 
     def test_report_json_carries_state_usage_and_answer(self) -> None:
         self.dispatch(
@@ -4989,7 +4994,7 @@ class CliTest(unittest.TestCase):
         self.queue_add("--agent", "maker")
         self.assertTrue(page.is_file(), "the state write wrote the page")
         first = page.read_text(encoding="utf-8")
-        self.assertIn("q-0001", board_part(first, "queued"))
+        self.assertIn("q-0001", board_part(first, "upcoming"))
 
         stamp = page.stat().st_mtime_ns
         self.assertEqual(self.cli("tasks", env=self.fake_env())[0], 0)
@@ -5159,7 +5164,7 @@ class CliTest(unittest.TestCase):
     def test_a_queued_item_appears_on_the_board(self) -> None:
         self.queue_add("--agent", "maker")
         html = (self.root / "board.html").read_text(encoding="utf-8")
-        owner, queue = board_part(html, "needs"), board_part(html, "queued")
+        owner, queue = board_part(html, "needs"), board_part(html, "upcoming")
         self.assertIn("class='count'>0", owner, "the owner's count stays honest")
         self.assertNotIn("q-0001", owner, "a queued item is the front door's, not the owner's")
         self.assertIn("q-0001", queue)
@@ -7247,10 +7252,10 @@ class CliTest(unittest.TestCase):
         html = (self.root / "board.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index("Waiting on you"),
-            html.index("Show all history"),
+            html.index("All records"),
             "what waits on him is on the first screen",
         )
-        self.assertIn("why: busy", board_part(html, "queued"), "the queue says why it waits")
+        self.assertIn("why: busy", board_part(html, "upcoming"), "the queue says why it waits")
         # Drawing the page does not mark his read: only catchup does.
         code, out, _ = self.cli("catchup", env=self.fake_env())
         self.assertIn("First read", out)
