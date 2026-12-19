@@ -83,7 +83,10 @@ are in `/skill:dispatching-work`; what a ship must prove before its first edit i
 - Copy addresses from `list_peers`, and re-run it immediately before sending. Never reuse an
   address from earlier in the session: reloading the panes renumbers them, and a remembered
   address fails silently - the job reaches the wrong agent and looks delivered.
-- Never claim a test passed unless the report says it ran and passed.
+- Never claim a test or check passed unless the report says it ran to the end and passed.
+- Never weaken, skip or delete a check to get a pass. If a check fails, report what failed and
+  what is still unproven.
+- A refusal is an answer, not a step to route around. Report the refusal and stop.
 - **A claim about someone else's product carries its source.** If you say it is not documented,
   name the index and the pages you read.
 - **A report's file has one home, and it is not inside a repo.** A step report goes to

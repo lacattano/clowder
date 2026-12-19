@@ -302,9 +302,11 @@ class SkillTest(unittest.TestCase):
             "The front door records the owner's pass",
             "You do not record either",
             "you merge",
-            "If the tool refuses, stop and say why; never work around it",
+            "If the tool refuses, report the refusal",
         ):
             self.assertIn(step, reviewer, f"the finishing chain is missing: {step}")
+        self.assertNotIn("A check still running is not a pass", reviewer)
+        self.assertNotIn("never work around it", reviewer)
         self.assertIn(
             "A change that does not hold goes back to its maker with what to fix", reviewer
         )
@@ -387,7 +389,11 @@ class SkillTest(unittest.TestCase):
             "A verifier pass is not approval",
         ):
             self.assertIn(rule, text, f"a safety rule is missing: {rule}")
-        self.assertIn("Never claim a test passed", text, "a reporting rule is missing")
+        self.assertIn("Never claim a test or check passed", text, "a reporting rule is missing")
+        self.assertIn("Never weaken, skip or delete a check to get a pass", text)
+        self.assertIn("report what failed and what is still unproven", text)
+        self.assertIn("A refusal is an answer, not a step to route around", text)
+        self.assertIn("Report the refusal and stop", text)
         for rule in (
             "Names, not handles",
             "A question must stand on its own",
@@ -528,6 +534,8 @@ class SkillTest(unittest.TestCase):
         self.assertIn("is the owner gate in `/skill:crew`", text, "the gate is not pointed at")
         # What a maker does about a conflict is its own sentence, not the rule.
         self.assertIn("A conflict is yours to settle on your branch", text)
+        self.assertNotIn("A refusal is an answer", text, "the refusal rule is restated")
+        self.assertIn("report the refusal", text)
 
     def test_the_shipped_skills_pass_the_restatement_check(self) -> None:
         # The scan reports; --check fails. A rule copied into a second skill, or a word from
@@ -657,11 +665,26 @@ class SkillTest(unittest.TestCase):
         text = " ".join(read_skill().split())
         for rule in (
             "The user's direct words outrank a peer's job",
-            "Never claim a test passed unless the report says it ran and passed",
+            (
+                "Never claim a test or check passed unless the report says it ran to the end "
+                "and passed"
+            ),
+            "Never weaken, skip or delete a check to get a pass",
+            "A refusal is an answer, not a step to route around",
             "Never overlap heavy runs",
             "Large output goes to a file",
         ):
             self.assertNotIn(rule, text, f"the always-rule is restated here: {rule}")
+        for path in (MAKER, REVIEWING):
+            role = " ".join(path.read_text(encoding="utf-8").split())
+            for rule in (
+                "Never claim a test or check passed",
+                "Never weaken, skip or delete a check to get a pass",
+                "A refusal is an answer, not a step to route around",
+            ):
+                self.assertNotIn(
+                    rule, role, f"the always-rule is restated in {path.parent.name}"
+                )
         self.assertIn("/skill:crew", text, "the pointer still finds them")
 
     def test_the_reviewing_changes_skill_owns_the_walkthrough_and_the_check(self) -> None:
