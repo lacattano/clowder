@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -986,3 +987,40 @@ def run_command(command: str, cwd: str | Path, timeout_s: float = 900.0) -> None
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "").strip()
         raise GitError(f"setup command failed in {cwd}: {detail}")
+
+
+def github_pr_url(path: str | Path, pr: object) -> str | None:
+    """A GitHub pull request URL from a checkout's origin remote, if available.
+
+    Reads the checkout's own `.git/config` rather than starting a git process, so
+    the board can render the link on a normal save without paying for a subprocess.
+    Non-GitHub remotes and missing configs return None.
+    """
+    number = str(pr).strip().lstrip("#")
+    if not number:
+        return None
+    try:
+        config = Path(path) / ".git" / "config"
+        text = config.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    in_origin = False
+    url: str | None = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            in_origin = line == '[remote "origin"]'
+            continue
+        if in_origin and line.lower().startswith("url") and "=" in line:
+            url = line.split("=", 1)[1].strip()
+            break
+    if not url:
+        return None
+    match = re.match(
+        r"^(?:https?://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+        r"([^/]+)/([^/]+?)(?:\.git)?/?$",
+        url,
+    )
+    if match is None:
+        return None
+    return f"https://github.com/{match.group(1)}/{match.group(2)}/pull/{number}"

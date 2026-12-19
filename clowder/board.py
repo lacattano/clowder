@@ -45,6 +45,7 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+from . import catchup as catchup_mod
 from . import owner as owner_mod
 from .box import COST_NONE, cost_of
 from .defects import Defect, short_date
@@ -235,6 +236,34 @@ details.more .full { margin-top: .25rem; }
 .pill.sev-low { color: var(--muted); opacity: .7; }
 .pill.phase-pre-launch { color: var(--accent); border-color: var(--accent); }
 .pill.phase-post-launch { color: var(--muted); }
+.dep-line { margin: 0; }
+.column h2 .colhead { color: inherit; }
+.card .effect { color: var(--muted); font-size: .88rem; margin: .15rem 0; }
+.card-brief, .timeline, .questions { margin-top: .45rem; }
+.brief-question, .step-question { margin: .15rem 0; }
+.brief-meta, .step-meta, .q-refs { color: var(--muted); font-size: .8rem; }
+.timeline { list-style: none; padding: 0; margin: .5rem 0 0; }
+.timeline-step { border-top: 1px solid var(--line); padding: .35rem 0; }
+.step-head { display: flex; flex-wrap: wrap; gap: .35rem; align-items: baseline; }
+.step-answer {
+  margin-top: .25rem; padding: .25rem .4rem; background: var(--bg); border-radius: 6px;
+}
+.step-answer .label, .questions-head {
+  font-weight: 600; font-size: .85rem; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .04em;
+}
+.answer-text { margin-top: .15rem; overflow-wrap: anywhere; }
+.questions { border-top: 1px solid var(--warn); padding-top: .4rem; }
+.question {
+  margin: .35rem 0; padding: .3rem .4rem; border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.question.answered { border-color: var(--line); opacity: .9; }
+.q-line { overflow-wrap: anywhere; }
+.q-answer { margin-top: .15rem; font-weight: 600; }
+.q-source, .card-brief-full { margin-top: .2rem; }
+.older-done > summary { cursor: pointer; color: var(--muted); }
+details.history > summary { cursor: pointer; }
 """
 
 # The attribute an owner row is keyed by, and the sessionStorage key its open state is
@@ -621,6 +650,8 @@ class BoardData:
     # renderer never asks GitHub itself, so a draw pays for one read and no section
     # can trigger a second. None means the builder did not read GitHub.
     dependency_prs: DependencyReport | None = None
+    # Optional PR URLs keyed by job id, filled by a caller that read the repo remote.
+    pr_urls: dict[str, str] = field(default_factory=dict)
 
 
 def _e(value: object) -> str:
@@ -786,6 +817,31 @@ def _owner_row_key(item: owner_mod.Waiting) -> str:
     return f"{item.kind}:{item.id}"
 
 
+def _waiting_card_key(item: owner_mod.Waiting) -> str:
+    """The card a Waiting row belongs to: job:<id> when it names a job, else task:<id>."""
+    return f"job:{item.job}" if item.job else f"task:{item.id}"
+
+
+def _card_anchor(kind: str, ident: str) -> str:
+    """The page anchor for one card, stable because it names the record."""
+    return f"card-{kind}-{ident}"
+
+
+def _card_key(kind: str, ident: str) -> str:
+    return f"{kind}:{ident}"
+
+
+def _owner_waiting(data: BoardData) -> list[owner_mod.Waiting]:
+    """The owner-facing questions, from the one owner function every view calls."""
+    his, _ = owner_mod.waiting_on_owner(
+        data.tasks,
+        data.jobs,
+        rereview=data.rereview,
+        review_unconfirmed=data.review_unconfirmed,
+    )
+    return his
+
+
 def dependency_pull_requests(data: BoardData) -> tuple[int | None, str]:
     """The board's dependency pull request line: count and inner HTML.
 
@@ -803,7 +859,7 @@ def dependency_pull_requests(data: BoardData) -> tuple[int | None, str]:
         if report.note:
             inner += _nothing(report.note)
         return 0, inner
-    lines: list[str] = []
+    parts: list[str] = []
     for pr in report.pull_requests:
         if pr.failing_check:
             check = (
@@ -812,13 +868,14 @@ def dependency_pull_requests(data: BoardData) -> tuple[int | None, str]:
             )
         else:
             check = "<span class='why'>no check is failing</span>"
-        lines.append(
-            f"<li><b>PR #{_e(pr.number)}</b> in {_e(pr.repo)} - "
-            f"{_e(_clip(pr.title, 140))} - {check}</li>"
+        parts.append(
+            f"<span class='dep-pr'><b>PR #{_e(pr.number)}</b> in {_e(pr.repo)} - "
+            f"{_e(_clip(pr.title, 140))} - {check}</span>"
         )
+    inner = "<p class='dep-line'>" + " | ".join(parts) + "</p>"
     if report.note:
-        lines.append(f"<li><span class='why'>{_e(report.note)}</span></li>")
-    return report.count, "<ul>" + "".join(lines) + "</ul>"
+        inner += f"<p class='why'>{_e(report.note)}</p>"
+    return report.count, inner
 
 
 def waiting_on_you(data: BoardData) -> list[str]:
@@ -835,12 +892,7 @@ def waiting_on_you(data: BoardData) -> list[str]:
     line numbers are gone: they move whenever an item clears, and one cost him a wrong
     exchange.
     """
-    his, _ = owner_mod.waiting_on_owner(
-        data.tasks,
-        data.jobs,
-        rereview=data.rereview,
-        review_unconfirmed=data.review_unconfirmed,
-    )
+    his = _owner_waiting(data)
     lines: list[str] = []
     ordered = _newest_first(his, lambda item: item.since)
     for item in ordered:
@@ -857,8 +909,12 @@ def waiting_on_you(data: BoardData) -> list[str]:
             if item.detail
             else ""
         )
+        key = _waiting_card_key(item)
+        kind, _, ident = key.partition(":")
+        anchor = _card_anchor(kind, ident)
         lines.append(
-            f"<b class='owner-name'>{_e(item.name)}</b> - "
+            f"<a class='card-link' href='#{_e(anchor)}'>"
+            f"<b class='owner-name'>{_e(item.name)}</b></a> - "
             f"<span class='owner-title'>{_e(item.heading)}</span> - "
             f"<span class='type'>{_e(item.action)}</span>"
             f"<span class='age'>waited {_e(item.waited)}</span> "
@@ -1060,21 +1116,15 @@ def changed_for_owner(data: BoardData, *, since: float | None) -> list[str]:
 
     Only work that landed, in his words: the change's effect line, or its title. No
     id, no state word, no branch - this is the section he reads without the crew's
-    dialect.
+    dialect. Uses the catch-up module's landed items so the two views cannot drift.
     """
-    entries: list[tuple[float, str]] = []
-    for job in data.jobs:
-        moment = to_epoch(job.merged_at)
-        # Both stamps are whole seconds, so the look and a landing can share one. A
-        # landing at the look's own second has landed and must show; hiding it made
-        # the page say nothing had landed while it had (d-0102, proved by t-1214).
-        # The cost is that a landing a moment before the look, in the same second,
-        # can show once: a repeat is visible, a hidden landing is not.
+    lines: list[str] = []
+    for item in catchup_mod.landed(data.jobs):
+        moment = to_epoch(item.at)
         if moment is None or (since is not None and moment < since):
             continue
-        what = (job.effect or "").strip() or job.name_in_words
-        entries.append((moment, f"Now live: {_e(what)}"))
-    return [line for _, line in sorted(entries, key=lambda pair: pair[0], reverse=True)]
+        lines.append(f"Now live: {_e(item.text.removeprefix('Now live: '))}")
+    return lines
 
 
 def _display_stamp(value: str | None) -> str:
@@ -1117,7 +1167,12 @@ def _state_of(data: BoardData, job: Job) -> str:
     return state
 
 
-def _job_fields(job: Job, state: str) -> dict[str, str]:
+def _job_is_done(job: Job) -> bool:
+    """A job is finished once merged or closed, whatever its stored status says."""
+    return not job.is_open or bool(job.merged_at or job.closed_at)
+
+
+def _job_fields(job: Job, state: str, *, shape: str = "") -> dict[str, str]:
     """A job's filterable values, each read from a field the job records."""
     updated = _newest(job.merged_at, job.closed_at, job.published_at, job.released_at)
     waiting = not job.has_pass or not job.has_merge_word
@@ -1125,8 +1180,7 @@ def _job_fields(job: Job, state: str) -> dict[str, str]:
         "repo": job.repo,
         "title": job.name_in_words,
         "state": state,
-        # A job records no shape; its steps do. Empty until a job records one.
-        "kind": getattr(job, "shape", "") or "",
+        "kind": shape,
         "status": job.status,
         "agent": job.agent,
         "job": job.id,
@@ -1387,6 +1441,68 @@ def _label_pills(labels: Sequence[str] | None) -> str:
     return "".join(pills)
 
 
+@dataclass(frozen=True)
+class _CardContext:
+    """The indexed record the card builders share for one draw."""
+
+    jobs_by_id: dict[str, Job]
+    tasks_by_job: dict[str, list[Task]]
+    tasks_by_id: dict[str, Task]
+    waiting_by_key: dict[str, list[owner_mod.Waiting]]
+    answered_by_key: dict[str, list[Task]]
+
+
+def _moment_of(record: object) -> float:
+    """The newest recorded moment on a task or job, as epoch seconds."""
+    to_dict = getattr(record, "to_dict", None)
+    data = to_dict() if callable(to_dict) else {}
+    moments: list[float] = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if key != "created_at" and not key.endswith("_at"):
+                continue
+            epoch = to_epoch(value)
+            if epoch is not None:
+                moments.append(epoch)
+    return max(moments) if moments else 0.0
+
+
+def _card_context(
+    data: BoardData, waiting: Sequence[owner_mod.Waiting] | None = None
+) -> _CardContext:
+    jobs_by_id = _job_by_id(data)
+    tasks_by_job: dict[str, list[Task]] = {}
+    tasks_by_id: dict[str, Task] = {}
+    for task in data.tasks:
+        tasks_by_id[task.id] = task
+        if task.job and task.job in jobs_by_id:
+            tasks_by_job.setdefault(task.job, []).append(task)
+    his = list(waiting) if waiting is not None else _owner_waiting(data)
+    waiting_by_key: dict[str, list[owner_mod.Waiting]] = {}
+    for item in his:
+        waiting_by_key.setdefault(_waiting_card_key(item), []).append(item)
+    answered_by_key: dict[str, list[Task]] = {}
+    for task in data.tasks:
+        if task.open_decision and task.decision_answer:
+            key = f"job:{task.job}" if task.job in jobs_by_id else f"task:{task.id}"
+            answered_by_key.setdefault(key, []).append(task)
+    return _CardContext(
+        jobs_by_id=jobs_by_id,
+        tasks_by_job=tasks_by_job,
+        tasks_by_id=tasks_by_id,
+        waiting_by_key=waiting_by_key,
+        answered_by_key=answered_by_key,
+    )
+
+
+def _pr_href(data: BoardData, job: Job) -> str | None:
+    url = data.pr_urls.get(job.id)
+    if isinstance(url, str) and url:
+        return url
+    stored = job.extra.get("pr_url")
+    return str(stored) if stored else None
+
+
 def _card(
     title: str,
     ident: str,
@@ -1397,12 +1513,12 @@ def _card(
     kind: str = "",
     labels: Sequence[str] | None = None,
     details: str = "",
+    body: str = "",
+    anchor_id: str = "",
+    card_key: str = "",
+    ident_href: str | None = None,
 ) -> str:
-    """One card: badges, the title in his words, the id, the state, the reason.
-
-    No branch, commit or agent handle on the face - those go in `details`, folded,
-    because the owner cannot read a handle and does not need one.
-    """
+    """One card: badges, the title in his words, the one number, the state, body."""
     pills: list[str] = []
     if repo:
         pills.append(f"<span class='pill'>{_e(repo)}</span>")
@@ -1410,13 +1526,19 @@ def _card(
         pills.append(f"<span class='pill'>{_e(kind)}</span>")
     pills.append(_label_pills(labels))
     reason_html = f"<span class='why'>{_e(reason)}</span>" if reason else ""
+    ident_html = f"<a href='{_e(ident_href)}'>{_e(ident)}</a>" if ident_href else _e(ident)
+    attrs = ""
+    if anchor_id:
+        attrs += f" id='{_e(anchor_id)}'"
+    if card_key:
+        attrs += f" data-card='{_e(card_key)}'"
     return (
-        "<div class='card'>"
+        f"<div class='card'{attrs}>"
         f"<div class='card-pills'>{''.join(pills)}</div>"
         f"<div class='card-title'>{_e(title)}</div>"
-        f"<div class='card-line'><span class='id'>{_e(ident)}</span>"
+        f"<div class='card-line'><span class='id'>{ident_html}</span>"
         f"<span class='pill'>{_e(state)}</span></div>"
-        f"{reason_html}{details}"
+        f"{reason_html}{body}{details}"
         "</div>"
     )
 
@@ -1438,10 +1560,12 @@ def _agent_reason(data: BoardData, name: str, reviewer: str | None = None) -> st
 
 
 def _job_details(job: Job) -> str:
-    """The handles kept off the card face, folded so they are never lost."""
+    """The handles and gate record kept off the card face, folded so nothing is lost."""
     bits: list[str] = []
     if job.effect:
         bits.append(f"effect {job.effect}")
+    if job.pr:
+        bits.append(f"PR {job.pr}")
     # A job with no branch cannot be placed: it is unknown, not "fine".
     bits.append(f"branch {job.branch or 'unknown'}")
     if job.commit:
@@ -1450,10 +1574,42 @@ def _job_details(job: Job) -> str:
         bits.append("commit unknown")
     if job.reviewer:
         bits.append(f"reviewer {job.reviewer}")
+    if job.review_commit:
+        bits.append(f"reviewed commit {job.review_commit}")
+    if job.handed_over_at:
+        bits.append(f"handed over {_display_stamp(job.handed_over_at)}")
     if job.review_verdict:
         bits.append(f"verdict {job.review_verdict}")
+    if job.review_detail:
+        bits.append(f"review detail {job.review_detail}")
+    if job.owner_line:
+        bits.append(f"reviewer said {job.owner_line}")
     bits.append(f"pass {'yes' if job.has_pass else 'no'}")
+    if job.has_pass:
+        if job.pass_answer:
+            bits.append(f"pass answer {job.pass_answer}")
+        if job.pass_by:
+            bits.append(f"pass by {job.pass_by}")
+        if job.pass_at:
+            bits.append(f"passed at {_display_stamp(job.pass_at)}")
+        if job.pass_commit:
+            bits.append(f"pass commit {job.pass_commit}")
     bits.append(f"word {'yes' if job.has_merge_word else 'no'}")
+    if job.merge_word:
+        bits.append(f"merge word {job.merge_word}")
+    if job.merge_word_by:
+        bits.append(f"merge word by {job.merge_word_by}")
+    if job.merge_word_at:
+        bits.append(f"merge word at {_display_stamp(job.merge_word_at)}")
+    if job.published_at:
+        bits.append(f"published {_display_stamp(job.published_at)}")
+    if job.merged_at:
+        bits.append(f"merged {_display_stamp(job.merged_at)}")
+    if job.closed_at:
+        bits.append(f"closed {_display_stamp(job.closed_at)}")
+    if job.merge_failed_at:
+        why = f" ({job.merge_failed_why})" if job.merge_failed_why else ""
+        bits.append(f"merge failed {_display_stamp(job.merge_failed_at)}{why}")
     if job.parked_at:
         bits.append(f"parked at {(job.park_commit or job.commit or '')[:7]}")
     return (
@@ -1462,38 +1618,304 @@ def _job_details(job: Job) -> str:
     )
 
 
+def _timeline_html(tasks: Sequence[Task]) -> str:
+    """The story timeline: every step newest first, with its answers attached.
+
+    Newest first is still time order, and puts the latest research or ship answer
+    first with its date and agent. Every step keeps its brief and answer behind a
+    click; nothing is dropped.
+    """
+    if not tasks:
+        return ""
+    ordered = _newest_first(list(tasks), lambda task: task.dispatched_at or task.created_at)
+    entries: list[str] = []
+    for task in ordered:
+        shape = task.shape or "step"
+        state = _step_state_in_words(task)
+        when = task.dispatched_at or task.created_at
+        date = _display_stamp(when) if when else "unknown date"
+        meta: list[str] = []
+        if task.dispatched_at:
+            meta.append(f"dispatched {_display_stamp(task.dispatched_at)}")
+        if task.reported_at:
+            meta.append(f"reported {_display_stamp(task.reported_at)}")
+        if task.closed_at:
+            meta.append(f"closed {_display_stamp(task.closed_at)}")
+        if task.abandoned_at:
+            meta.append(f"abandoned {_display_stamp(task.abandoned_at)}")
+        if task.cost:
+            meta.append(f"cost {task.cost}")
+        if task.model:
+            meta.append(f"model {task.model}")
+        if task.branch:
+            meta.append(f"branch {task.branch}")
+        if task.commit:
+            meta.append(f"commit {task.commit}")
+        meta_html = f"<div class='step-meta'>{_e(' | '.join(meta))}</div>" if meta else ""
+        brief_html = (
+            "<details class='more step-brief'><summary>brief</summary>"
+            f"<div class='full'>{_e(task.brief)}</div></details>"
+            if task.brief
+            else ""
+        )
+        answer_html = ""
+        if task.answer:
+            answered = task.reported_at or task.closed_at or task.abandoned_at
+            label = "Research answer" if shape.lower() == "scout" else "Worker result"
+            stamp = f", {_display_stamp(answered)}" if answered else ""
+            answer_html = (
+                f"<div class='step-answer'><span class='label'>{label}</span> "
+                f"<span class='why'>{_e(task.agent)}{_e(stamp)}</span>"
+                f"<div class='answer-text'>{_more(task.answer, 240)}</div></div>"
+            )
+        entries.append(
+            f"<li class='timeline-step' data-step='{_e(task.id)}'>"
+            f"<div class='step-head'><span class='pill'>{_e(shape)}</span> "
+            f"<b>{_e(task.agent)}</b> <span class='id'>{_e(task.id)}</span> "
+            f"<span class='pill'>{_e(state)}</span> "
+            f"<span class='age'>{_e(date)}</span></div>"
+            f"<div class='step-question'>{_more(task.question, 200)}</div>"
+            f"{brief_html}{meta_html}{answer_html}</li>"
+        )
+    return "<ol class='timeline'>" + "".join(entries) + "</ol>"
+
+
+def _brief_html(task: Task) -> str:
+    brief_html = (
+        "<details class='more card-brief-full'><summary>brief</summary>"
+        f"<div class='full'>{_e(task.brief)}</div></details>"
+        if task.brief
+        else ""
+    )
+    return (
+        "<div class='card-brief'>"
+        f"<div class='brief-question'>{_more(task.question, 180)}</div>"
+        f"{brief_html}"
+        f"<div class='brief-meta'>step {_e(task.id)} | {_e(task.agent)} | "
+        f"{_e(task.shape)}</div></div>"
+    )
+
+
+def _job_brief_html(linked: Sequence[Task]) -> str:
+    if not linked:
+        return ""
+    earliest = min(
+        linked,
+        key=lambda task: (
+            to_epoch(task.created_at or task.dispatched_at) or 0.0,
+            task.id,
+        ),
+    )
+    return _brief_html(earliest)
+
+
+def _queued_brief_html(item: Queued) -> str:
+    target = item.agent or item.role or "unassigned"
+    created = _display_stamp(item.created_at) if item.created_at else "unknown date"
+    brief = item.brief or ""
+    return (
+        "<div class='card-brief'>"
+        f"<div class='brief-question'>{_more(item.question or brief, 180)}</div>"
+        f"<details class='more card-brief-full'><summary>brief</summary>"
+        f"<div class='full'>{_e(brief)}</div></details>"
+        f"<div class='brief-meta'>agent {_e(target)} | shape {_e(item.shape)} | "
+        f"cost {_e(item.cost or 'none')} | created {_e(created)}</div></div>"
+    )
+
+
+def _question_refs_html(
+    task: Task | None,
+    job: Job | None,
+    since: str | None,
+    *,
+    detail: str | None = None,
+) -> str:
+    short: list[str] = []
+    full: list[str] = []
+    if task is not None:
+        short.append(f"task {task.id}")
+        full.append(f"step question: {task.question}")
+        if task.brief:
+            full.append(f"step brief: {task.brief}")
+        if task.answer:
+            full.append(f"report: {task.answer}")
+    if job is not None:
+        short.append(f"change {owner_mod.change_name(job)}")
+        if job.effect:
+            full.append(f"effect: {job.effect}")
+    if task is not None:
+        short.append(f"{task.agent}, {task.shape}")
+    elif job is not None:
+        short.append(f"agent {job.agent}")
+    repo = job.repo if job is not None else (task.repo if task is not None else "")
+    if repo:
+        short.append(f"repo {repo}")
+    branch = (task.branch if task is not None else None) or (
+        job.branch if job is not None else None
+    )
+    commit = (task.commit if task is not None else None) or (
+        job.commit if job is not None else None
+    )
+    if branch:
+        short.append(f"branch {branch}")
+    if commit:
+        short.append(f"commit {commit}")
+    if since:
+        short.append(f"since {_display_stamp(since)}")
+    if detail:
+        full.append(f"owner detail: {detail}")
+    folded = (
+        "<details class='more q-source'><summary>references</summary>"
+        f"<div class='full'>{_e(' | '.join(full))}</div></details>"
+        if full
+        else ""
+    )
+    return f"<div class='q-refs'>{_e(' | '.join(short))}</div>{folded}"
+
+
+def _questions_html(
+    key: str,
+    ctx: _CardContext,
+    *,
+    job: Job | None = None,
+    linked: Sequence[Task] = (),
+) -> str:
+    waiting = ctx.waiting_by_key.get(key, [])
+    answered = ctx.answered_by_key.get(key, [])
+    if not waiting and not answered:
+        return ""
+    parts: list[str] = []
+    for item in waiting:
+        task = ctx.tasks_by_id.get(item.id)
+        if task is None and job is not None and linked:
+            ordered = _newest_first(
+                list(linked), lambda one: one.dispatched_at or one.created_at
+            )
+            if item.kind == owner_mod.WALKTHROUGH:
+                task = next((one for one in ordered if one.agent == job.reviewer), None)
+            if task is None:
+                task = ordered[0]
+        detail = (
+            f"<details class='more'><summary>the detail</summary>"
+            f"<div class='owner-detail'>{_e(item.detail)}</div></details>"
+            if item.detail
+            else ""
+        )
+        refs = _question_refs_html(task, job, item.since, detail=item.detail)
+        parts.append(
+            f"<div class='question' data-question='{_e(item.id)}'>"
+            f"<div class='q-line'><b class='owner-name'>{_e(item.name)}</b> - "
+            f"<span class='owner-title'>{_e(item.heading)}</span> - "
+            f"<span class='type'>{_e(item.action)}</span>"
+            f"<span class='age'>waited {_e(item.waited)}</span> "
+            f"<span class='why'>{_e(item.note)}</span></div>"
+            f"{refs}{detail}</div>"
+        )
+    for task in answered:
+        job_for = job or ctx.jobs_by_id.get(task.job or "")
+        name = owner_mod.change_name(job_for) if job_for else task.id
+        when = task.decision_answered_at or task.reported_at
+        stamp = _display_stamp(when) if when else "date unknown"
+        refs = _question_refs_html(task, job_for, task.created_at)
+        parts.append(
+            f"<div class='question answered' data-question='{_e(task.id)}'>"
+            f"<div class='q-line'><b class='owner-name'>{_e(name)}</b> - "
+            f"<span class='owner-title'>{_e(task.open_decision)}</span> - "
+            f"<span class='type'>answered</span>"
+            f"<span class='age'>{_e(stamp)}</span></div>"
+            f"<div class='q-answer'>Answer: {_e(task.decision_answer)}</div>"
+            f"{refs}</div>"
+        )
+    return (
+        "<div class='questions'><div class='questions-head'>Questions</div>"
+        + "".join(parts)
+        + "</div>"
+    )
+
+
 def _queued_card(item: Queued) -> tuple[str, dict[str, str]]:
+    key = _card_key("queued", item.id)
     card = _card(
         _clip(item.question or item.brief, 160),
         item.id,
         "queued",
-        item.why,
+        f"why: {item.why}",
         repo=item.repo,
         kind=item.shape,
         labels=item.labels,
+        body=_queued_brief_html(item),
+        anchor_id=_card_anchor("queued", item.id),
+        card_key=key,
     )
     return card, _queued_fields(item)
 
 
-def _job_card(data: BoardData, job: Job, state: str, shape: str) -> tuple[str, dict[str, str]]:
+def _job_card(
+    data: BoardData,
+    job: Job,
+    state: str,
+    shape: str,
+    ctx: _CardContext | None = None,
+    *,
+    planned: bool = False,
+) -> tuple[str, dict[str, str]]:
+    context = ctx or _card_context(data)
+    linked = context.tasks_by_job.get(job.id, [])
     holding = state in ("waiting on a walkthrough", "needs re-review", "review unconfirmed")
     reviewer = job.reviewer if holding else None
-    reason = _agent_reason(data, job.agent, reviewer) if job.is_open else ""
+    if job.is_open and not _job_is_done(job):
+        reason = (
+            "planned; no step dispatched yet"
+            if planned or not linked
+            else _agent_reason(data, job.agent, reviewer)
+        )
+    else:
+        reason = ""
+    effect = (job.effect or "").strip()
+    parts: list[str] = []
+    if effect:
+        parts.append(f"<div class='effect'>{_e(effect)}</div>")
+    brief = _job_brief_html(linked)
+    if brief:
+        parts.append(brief)
+    timeline = _timeline_html(linked)
+    if timeline:
+        parts.append(timeline)
+    key = _card_key("job", job.id)
+    questions = _questions_html(key, context, job=job, linked=linked)
+    if questions:
+        parts.append(questions)
     card = _card(
         _clip(job.name_in_words, 160),
-        job.id,
+        owner_mod.change_name(job),
         state,
         reason,
         repo=job.repo,
         kind=shape,
         labels=job.labels,
         details=_job_details(job),
+        body="".join(parts),
+        anchor_id=_card_anchor("job", job.id),
+        card_key=key,
+        ident_href=_pr_href(data, job),
     )
-    return card, _job_fields(job, state)
+    return card, _job_fields(job, state, shape=shape)
 
 
-def _step_card(data: BoardData, task: Task, state: str) -> tuple[str, dict[str, str]]:
+def _step_card(
+    data: BoardData,
+    task: Task,
+    state: str,
+    ctx: _CardContext | None = None,
+) -> tuple[str, dict[str, str]]:
+    context = ctx or _card_context(data)
     reason = _agent_reason(data, task.agent) if task.is_open else ""
+    job = context.jobs_by_id.get(task.job or "")
+    key = _card_key("task", task.id)
+    parts = [_brief_html(task), _timeline_html([task])]
+    questions = _questions_html(key, context, job=job, linked=[task])
+    if questions:
+        parts.append(questions)
     card = _card(
         _clip(task.question, 160),
         task.id,
@@ -1501,8 +1923,11 @@ def _step_card(data: BoardData, task: Task, state: str) -> tuple[str, dict[str, 
         reason,
         repo=task.repo,
         kind=task.shape,
+        body="".join(parts),
+        anchor_id=_card_anchor("task", task.id),
+        card_key=key,
     )
-    return card, _task_fields(task)
+    return card, _task_fields(task, context.jobs_by_id)
 
 
 def _column(
@@ -1512,74 +1937,159 @@ def _column(
     table_id: str,
     rows: Sequence[tuple[str, dict[str, str]]],
     *,
-    cap: int = 0,
+    ident: str = "",
     note: str = "",
-    abandoned: int = 0,
+    extra_html: str = "",
 ) -> str:
-    if cap:
-        inner = _card_table(table_id, rows, extra=f' data-cap="{cap}" data-order="newest"')
-        if note:
-            inner = f"<p class='why'>{_e(note)}</p>{inner}"
-        # The abandoned count rides in the collapsed header, so work that stopped
-        # without an answer cannot sit unseen behind the collapse.
-        count_text = f"({count}, {abandoned} abandoned)" if abandoned else f"({count})"
-        return (
-            f"<section class='column {css}'><details><summary>"
-            f"<span class='colhead'>{_e(heading)}</span> "
-            f"<span class='count'>{_e(count_text)}</span></summary>{inner}</details></section>"
-        )
+    anchor = f" id='{_e(ident)}'" if ident else ""
+    note_html = f"<p class='why'>{_e(note)}</p>" if note else ""
     return (
-        f"<section class='column {css}'><h2>{_e(heading)} "
-        f"<span class='count'>{count}</span></h2>{_card_table(table_id, rows)}</section>"
+        f"<section{anchor} class='column {css}'>"
+        f"<h2><span class='colhead'>{_e(heading)}</span> "
+        f"<span class='count'>{count}</span></h2>"
+        f"{note_html}{_card_table(table_id, rows)}{extra_html}</section>"
     )
 
 
-def _kanban(data: BoardData) -> str:
-    """To Do, In Progress and Done, each the same filterable card table.
+def _finished_job_when(job: Job, linked: Sequence[Task]) -> float | None:
+    if job.merged_at:
+        return to_epoch(job.merged_at)
+    if job.closed_at:
+        return to_epoch(job.closed_at)
+    moments = [_finished_when(task) for task in linked]
+    stamped = [moment for moment in moments if moment is not None]
+    return max(stamped) if stamped else None
 
-    A job and its steps are one card: a step of a job is folded into that job's
-    card. A step with no job is its own card.
+
+def _kanban_parts(
+    data: BoardData, waiting: Sequence[owner_mod.Waiting] | None = None
+) -> tuple[str, list[tuple[str, dict[str, str]]]]:
+    """Upcoming, In Progress and Done, plus the older Done rows for All records.
+
+    Upcoming is queued items (oldest first) plus planned open jobs with no linked
+    steps. In Progress is open jobs with at least one linked step plus standalone open
+    tasks, questions first then newest activity. Done is merged or closed jobs and
+    finished standalone tasks only for the last 24 hours, newest first; everything
+    older is returned separately for the one older-done disclosure.
     """
-    jobs_by_id = _job_by_id(data)
+    ctx = _card_context(data, waiting)
     shapes: dict[str, str] = {}
     for task in data.tasks:
         if task.job and task.shape and task.job not in shapes:
             shapes[task.job] = task.shape
+    for item in data.queued:
+        if item.job and item.shape and item.job not in shapes:
+            shapes[item.job] = item.shape
 
-    todo = [_queued_card(item) for item in data.queued]
-    doing: list[tuple[str, dict[str, str]]] = []
-    done: list[tuple[str, dict[str, str]]] = []
+    upcoming: list[tuple[str, dict[str, str]]] = []
+    for item in _oldest_first(data.queued, lambda one: one.created_at):
+        upcoming.append(_queued_card(item))
+    planned = [
+        job
+        for job in data.jobs
+        if job.is_open and not _job_is_done(job) and not ctx.tasks_by_job.get(job.id)
+    ]
+    for job in _oldest_first(planned, lambda one: one.created_at):
+        upcoming.append(
+            _job_card(
+                data,
+                job,
+                _state_of(data, job),
+                shapes.get(job.id, ""),
+                ctx,
+                planned=True,
+            )
+        )
+
+    doing_keyed: list[tuple[int, float, str, str, dict[str, str]]] = []
     for job in data.jobs:
+        linked = ctx.tasks_by_job.get(job.id, [])
+        if _job_is_done(job) or not linked:
+            continue
         state = _state_of(data, job)
-        card = _job_card(data, job, state, shapes.get(job.id, ""))
-        (doing if job.is_open else done).append(card)
+        card = _job_card(data, job, state, shapes.get(job.id, ""), ctx)
+        key = _card_key("job", job.id)
+        activity = max([_moment_of(job)] + [_moment_of(task) for task in linked])
+        needs = 0 if key in ctx.waiting_by_key else 1
+        doing_keyed.append((needs, -activity, key, card[0], card[1]))
     for task in data.tasks:
-        if task.job and task.job in jobs_by_id:
-            continue  # folded into its job's card
-        state = _step_state_in_words(task)
-        card = _step_card(data, task, state)
+        if not task.is_open:
+            continue
+        if task.job and task.job in ctx.jobs_by_id:
+            continue
+        card = _step_card(data, task, _step_state_in_words(task), ctx)
+        key = _card_key("task", task.id)
+        needs = 0 if key in ctx.waiting_by_key else 1
+        doing_keyed.append((needs, -_moment_of(task), key, card[0], card[1]))
+    doing_keyed.sort(key=lambda row: (row[0], row[1], row[2]))
+    doing = [(card, fields) for _, _, _, card, fields in doing_keyed]
+
+    moment = time.time()
+    done_keyed: list[tuple[float, str, bool, str, dict[str, str]]] = []
+    for job in data.jobs:
+        if not _job_is_done(job):
+            continue
+        linked = ctx.tasks_by_job.get(job.id, [])
+        when = _finished_job_when(job, linked)
+        card = _job_card(data, job, _state_of(data, job), shapes.get(job.id, ""), ctx)
+        recent = when is not None and moment - when <= RECENT_HOURS * 3600
+        key = _card_key("job", job.id)
+        done_keyed.append((when or -1.0, key, recent, card[0], card[1]))
+    for task in data.tasks:
         if task.is_open:
-            doing.append(card)
-        else:
-            done.append(card)
-    done.sort(key=lambda pair: pair[1]["created"], reverse=True)
+            continue
+        if task.job and task.job in ctx.jobs_by_id:
+            continue
+        when = _finished_when(task)
+        card = _step_card(data, task, _step_state_in_words(task), ctx)
+        recent = when is not None and moment - when <= RECENT_HOURS * 3600
+        key = _card_key("task", task.id)
+        done_keyed.append((when or -1.0, key, recent, card[0], card[1]))
+    done_keyed.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    done = [(card, fields) for _, _, recent, card, fields in done_keyed if recent]
+    older_done = [(card, fields) for _, _, recent, card, fields in done_keyed if not recent]
     abandoned = sum(1 for _, fields in done if fields["state"] == "abandoned, no answer came")
-    return (
+    abandoned_html = (
+        f"<p class='why'>{abandoned} abandoned without an answer</p>" if abandoned else ""
+    )
+    kanban = (
         "<div class='kanban'>"
-        + _column("todo", "To Do", len(todo), "rows-todo", todo)
-        + _column("doing", "In Progress", len(doing), "rows-doing", doing)
+        + _column(
+            "todo",
+            "Upcoming",
+            len(upcoming),
+            "rows-todo",
+            upcoming,
+            ident="upcoming",
+        )
+        + _column(
+            "doing",
+            "In Progress",
+            len(doing),
+            "rows-doing",
+            doing,
+            ident="in-progress",
+        )
         + _column(
             "done",
             "Done",
             len(done),
             "rows-done",
             done,
-            cap=DONE_CAP,
-            note="Showing the newest 20; the filter reaches the rest.",
-            abandoned=abandoned,
+            ident="done",
+            note=(
+                "Done shows only work finished in the last 24 hours; older done is "
+                "under All records."
+            ),
+            extra_html=abandoned_html,
         )
         + "</div>"
     )
+    return kanban, older_done
+
+
+def _kanban(data: BoardData, waiting: Sequence[owner_mod.Waiting] | None = None) -> str:
+    return _kanban_parts(data, waiting)[0]
 
 
 def _record_moved(previous_record: str | None, now: float | None) -> bool | None:
@@ -1647,24 +2157,22 @@ def render_board(
 ) -> str:
     """The whole page, as one self-contained file, in the order he reads it.
 
-    Top to bottom: when the page was last written, what waits on him, what is running,
-    what is queued, and what finished today. Everything else - the catch-up, the
-    warnings for the front door, the records, the filters, the history - is behind one
-    toggle, because a page whose first screen is a scroll of old records is a page he
-    stops opening.
-
-    Nothing on the first screen prints a whole brief. A step's question, a queue item's
-    text and an owner item's detail are clipped to a couple of lines, with the whole
-    text folded behind a `<details>`. Nothing is dropped, only folded.
+    The first screen is the catch-up band and the three-column Kanban: what waits on
+    him, the compact dependency line, what is running, what landed since he last
+    looked, then Upcoming, In Progress and Done cards. Each card carries the brief,
+    the step timeline with its research and ship answers, the state and its questions
+    with references. Everything else - filters, older done, full changed history,
+    front-door warnings, agents and spaces, answers, dropped queue items and the model
+    rollup - is behind one All records toggle.
     """
+    his = _owner_waiting(data)
     for_you = waiting_on_you(data)
     running = running_now(data)
-    queue = worker_queue(data)
-    recent, older = finished_tasks(data)
-    worker = waiting_for_worker(data)
     since = to_epoch(data.last_looked)
     changed = changed_for_owner(data, since=since)
     dependency_count, dependency_html = dependency_pull_requests(data)
+    kanban_html, older_done_rows = _kanban_parts(data, his)
+    worker = waiting_for_worker(data)
 
     # What waits on him. He acts on this and nothing else, so it is first, it is warm,
     # and when it is empty it says so in one line.
@@ -1700,32 +2208,13 @@ def render_board(
     if data.capacity:
         running_html += f"<p class='why'>{_e(data.capacity)}</p>"
 
-    # What is decided but not sent, oldest first: the front door's queue is answered in
-    # the order it was decided.
-    queue_html = (
-        "<ul>" + "".join(f"<li>{line}</li>" for line in queue) + "</ul>"
-        if queue
-        else _nothing(f"Nothing is queued for {front_door_label(data)}.")
-    )
-
-    # What finished in the last day, newest first, folded: a list he can open when he
-    # wants the day's shape, and will not scroll past when he does not.
-    recent_html = (
-        "<details><summary>"
-        f"{len(recent)} step(s) finished at</summary><ul>"
-        + "".join(f"<li>{finished_line(task)}</li>" for task in recent)
-        + "</ul></details>"
-        if recent
-        else _nothing("No step finished in the last 24 hours.")
-    )
-
-    # Everything older, behind one toggle with the records the page used to lead with.
+    # What landed since his last look, from the catch-up module's landed items.
     looked = _display_stamp(data.last_looked) if data.last_looked else None
     if data.last_looked and not changed:
         freshness = f"Nothing has landed since you last looked at {looked}."
     elif data.last_looked:
         counted = "1 thing landed" if len(changed) == 1 else f"{len(changed)} things landed"
-        freshness = f"{counted} since you last looked at {looked}; the list is below."
+        freshness = f"{counted} since you last looked at {looked}."
     else:
         freshness = (
             "You have not looked at this page yet, so the list below is all the work "
@@ -1741,18 +2230,35 @@ def render_board(
             f"<p class='why'>Showing the newest {CHANGED_CAP} of {len(changed)}.</p>"
         )
 
-    older_html = (
-        "<ul>" + "".join(f"<li>{finished_line(task)}</li>" for task in older) + "</ul>"
-        if older
+    # Older done is kept, but folded inside All records, never crowding Done.
+    older_inner = (
+        _card_table("rows-older-done", older_done_rows)
+        if older_done_rows
         else _nothing("Nothing finished before the last 24 hours.")
     )
+    older_html = (
+        f"<details class='older-done'><summary>Older done "
+        f"({len(older_done_rows)})</summary>{older_inner}</details>"
+    )
+
+    # Full changed history: every landed change, not only the ones since his look.
+    landed = catchup_mod.landed(data.jobs)
+    full_changed_html = (
+        "<ul>"
+        + "".join(
+            f"<li>{_e(item.text)} <span class='age'>{_e(item.moved_at)}</span></li>"
+            for item in landed
+        )
+        + "</ul>"
+        if landed
+        else _nothing("No change has landed yet.")
+    )
+
     warnings_html = (
         "<ul>" + "".join(f"<li>{line}</li>" for line in worker) + "</ul>"
         if worker
         else _nothing(f"Nothing is waiting for {front_door_label(data)}.")
     )
-
-    kanban_html = _kanban(data)
 
     agent_rows = [
         [
@@ -1843,9 +2349,6 @@ def render_board(
         f"state {_e(data.state_path)} | roster {live}"
     )
 
-    # The browser re-reads this file on a timer, because the page is rewritten by every
-    # state change and nothing else: no server, no command, no press. The script keeps
-    # the scroll position across the reload and says how old the page is.
     refresh_meta = f'<meta http-equiv="refresh" content="{REFRESH_SECONDS}">'
     updated_html = (
         f"Last updated {_e(data.generated_at)}."
@@ -1872,21 +2375,28 @@ def render_board(
  data-refresh="{REFRESH_SECONDS}" data-stale="{STALE_MINUTES}">{updated_html}</p>
 <p class="meta" id="drawn">{drawn_html}</p>
 {_section("Waiting on you", len(for_you), needs_html, css="needs", ident="needs")}
-{_section("Dependency pull requests", dependency_count, dependency_html, ident="dependencies")}
+{
+        _section(
+            "Dependency pull requests",
+            dependency_count,
+            dependency_html,
+            css="dependencies compact",
+            ident="dependencies",
+        )
+    }
 {_section("Running now", len(running), running_html, ident="running")}
-{_section("Queued", len(queue), queue_html, ident="queued")}
-{_section("Finished in the last 24 hours", len(recent), recent_html, ident="finished")}
-<details class="history" id="history">
-<summary>Show all history</summary>
 {_section(CHANGED_HEADING, len(changed), changed_html, ident="changed")}
-{_section("For " + front_door_label(data), len(worker), warnings_html, ident="front-door")}
-{_section("Finished before the last 24 hours", len(older), older_html, ident="older")}
+{kanban_html}
+<details class="history" id="all-records">
+<summary>All records</summary>
 {
         _section("Filters", None, filters_html, css="filters", ident="filters")
         if filters_html
         else ""
     }
-{kanban_html}
+{_section("Older done", len(older_done_rows), older_html, ident="older")}
+{_section("Full changed history", len(landed), full_changed_html, ident="history-full")}
+{_section("For " + front_door_label(data), len(worker), warnings_html, ident="front-door")}
 {_section("Agents and spaces", len(agent_rows), agents_html, ident="agents")}
 {_section("Answers", len(answer_rows), answers_html, ident="answers")}
 {_section("Dropped from the queue", len(dropped_rows), dropped_html, ident="dropped")}

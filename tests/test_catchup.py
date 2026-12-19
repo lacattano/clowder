@@ -298,7 +298,7 @@ class BoardTest(unittest.TestCase):
         self.assertNotIn("Now live: the refund page shows the policy", html)
         self.assertLess(
             html.index("Waiting on you"),
-            html.index("Show all history"),
+            html.index("All records"),
             "what waits on him is on the first screen",
         )
 

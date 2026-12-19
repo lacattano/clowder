@@ -6,6 +6,8 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from clowder import catchup as catchup_mod
+from clowder import liveboard
 from clowder.board import (
     FILTER_SCRIPT,
     FILTERABLE_FIELDS,
@@ -26,6 +28,7 @@ from clowder.board import (
     write_board,
 )
 from clowder.defects import Defect
+from clowder.dependencies import DependencyReport, PullRequest
 from clowder.state import (
     CHANGES_REQUESTED,
     CLOSED,
@@ -417,13 +420,15 @@ class RenderTest(unittest.TestCase):
         html = render_board(data())
         for heading in (
             "Waiting on you",
+            "Dependency pull requests",
             "Running now",
-            "Queued",
-            "Finished in the last 24 hours",
             "What landed since you last looked",
-            "To Do",
+            "Upcoming",
             "In Progress",
             "Done",
+            "All records",
+            "Older done",
+            "Full changed history",
             "Agents and spaces",
             "Answers",
             "Dropped from the queue",
@@ -498,8 +503,8 @@ class RenderTest(unittest.TestCase):
         self.assertIn("q-0009", history)
         self.assertIn("already merged under PR #27", history)
         self.assertIn("topcat", history)
-        queue = html.split("<h2>Queued", 1)[1].split("</section>", 1)[0]
-        self.assertNotIn("q-0009", queue, "a dropped item is not queued")
+        upcoming = html.split("<section id='upcoming'", 1)[1].split("</section>", 1)[0]
+        self.assertNotIn("q-0009", upcoming, "a dropped item is not queued")
 
     def test_the_drop_history_is_newest_first(self) -> None:
         html = render_board(
@@ -553,6 +558,23 @@ class LiveBoardTest(unittest.TestCase):
         html = render_board(data(generated_at="2026-11-19 17:20"))
         self.assertIn("Last updated 2026-11-19 17:20.", html)
         self.assertIn('data-stale="10"', html, "the script knows what stale means")
+
+    def test_live_build_fills_a_github_pr_url_from_the_origin_remote(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "myrepo"
+            (repo / ".git").mkdir(parents=True)
+            (repo / ".git" / "config").write_text(
+                '[core]\n\tbare = false\n[remote "origin"]\n'
+                "\turl = git@github.com:lacattano/clowder.git\n",
+                encoding="utf-8",
+            )
+            store = StateStore(Path(tmp) / "state.json")
+            store.add_job(job("j-0001", pr="12", repo_path=str(repo)))
+            board = liveboard.build(store)
+        self.assertEqual(
+            board.pr_urls.get("j-0001"),
+            "https://github.com/lacattano/clowder/pull/12",
+        )
 
     def test_a_long_brief_is_folded_not_printed(self) -> None:
         # "No queue item or finished step may print its full brief": the line holds a
@@ -811,6 +833,7 @@ class WaitingTest(unittest.TestCase):
         # The row key holds the job id; it is not a name on the page, so count what he
         # reads.
         visible = re.sub(r'data-owner-row="[^"]*"', "", waiting[0])
+        visible = re.sub(r"<a class='card-link'[^>]*>|</a>", "", visible)
         self.assertIn("PR 110", visible)
         self.assertNotIn("j-0378", visible, "the pull request number is the name")
 
@@ -1364,32 +1387,50 @@ class WaitingTest(unittest.TestCase):
 
     def test_the_jobs_table_shows_needs_rereview_when_the_tip_moved(self) -> None:
         held = job(reviewer="verifier", review_commit="a" * 40)
-        html = render_board(data(jobs=[held], rereview={held.id: "b" * 40}))
-        doing = html[html.index('id="rows-doing"') :]
+        html = render_board(
+            data(
+                jobs=[held],
+                tasks=[task(status=REPORTED)],
+                rereview={held.id: "b" * 40},
+            )
+        )
+        doing = html[html.index('id="rows-doing"') : html.index('id="rows-done"')]
         self.assertIn("needs re-review", doing)
 
     def test_the_row_data_state_matches_the_displayed_state_for_a_rereview(self) -> None:
         # The state filter reads data-state; the pill shows the words. They must be
         # the same, or selecting "needs re-review" matches no row.
         held = job(reviewer="verifier", review_commit="a" * 40)
-        html = render_board(data(jobs=[held], rereview={held.id: "b" * 40}))
-        doing = html[html.index('id="rows-doing"') :]
+        html = render_board(
+            data(
+                jobs=[held],
+                tasks=[task(status=REPORTED)],
+                rereview={held.id: "b" * 40},
+            )
+        )
+        doing = html[html.index('id="rows-doing"') : html.index('id="rows-done"')]
         row = re.search(r"<tr([^>]*)>", doing).group(1)
         self.assertIn('data-state="needs re-review"', row)
         self.assertIn(">needs re-review<", doing)
 
     def test_the_row_data_state_matches_the_displayed_state_for_the_equal_tip(self) -> None:
         held = job(reviewer="verifier", review_commit="a" * 40, review_verdict=PASSED)
-        html = render_board(data(jobs=[held]))
-        doing = html[html.index('id="rows-doing"') :]
+        html = render_board(data(jobs=[held], tasks=[task(status=REPORTED)]))
+        doing = html[html.index('id="rows-doing"') : html.index('id="rows-done"')]
         row = re.search(r"<tr([^>]*)>", doing).group(1)
         self.assertIn('data-state="waiting on a walkthrough"', row)
         self.assertIn(">waiting on a walkthrough<", doing)
 
     def test_the_row_data_state_matches_review_unconfirmed(self) -> None:
         held = job(reviewer="verifier", review_commit="a" * 40)
-        html = render_board(data(jobs=[held], review_unconfirmed={held.id}))
-        doing = html[html.index('id="rows-doing"') :]
+        html = render_board(
+            data(
+                jobs=[held],
+                tasks=[task(status=REPORTED)],
+                review_unconfirmed={held.id},
+            )
+        )
+        doing = html[html.index('id="rows-doing"') : html.index('id="rows-done"')]
         row = re.search(r"<tr([^>]*)>", doing).group(1)
         self.assertIn('data-state="review unconfirmed"', row)
         self.assertIn(">review unconfirmed<", doing)
@@ -1560,9 +1601,8 @@ class WaitingTest(unittest.TestCase):
         self.assertEqual(waiting_on_you(data(jobs=[closed])), [])
 
     def test_the_four_sections_come_first_in_his_order(self) -> None:
-        # His order of use, from 2026-11-19: what waits on him, what is running, the
-        # crew's queue, then what finished today. Everything older is behind the one
-        # history toggle, so the first screen is never a scroll of old records.
+        # His catch-up band first: waiting, the compact dependency line, running and
+        # what landed, then the columns; everything older is behind All records.
         html = render_board(
             data(
                 tasks=[task(job=None)],
@@ -1573,13 +1613,16 @@ class WaitingTest(unittest.TestCase):
         )
         order = [
             "Waiting on you",
+            "Dependency pull requests",
             "Running now",
-            "Queued",
-            "Finished in the last 24 hours",
-            "Show all history",
             "What landed since you last looked",
+            "Upcoming",
+            "In Progress",
+            "Done",
+            "All records",
             "Filters",
-            "To Do",
+            "Older done",
+            "Full changed history",
             "Agents and spaces",
             "Answers",
             "Dropped from the queue",
@@ -1587,7 +1630,12 @@ class WaitingTest(unittest.TestCase):
         positions = [html.index(item) for item in order]
         self.assertEqual(positions, sorted(positions), "the page reads in his order")
         first_screen = html.split('<details class="history"', 1)[0]
-        for old_section in ("Agents and spaces", "Answers", "Dropped from the queue"):
+        for old_section in (
+            "Agents and spaces",
+            "Answers",
+            "Dropped from the queue",
+            "Filters",
+        ):
             self.assertNotIn(old_section, first_screen, "old records are behind the toggle")
 
     def test_the_changed_section_is_capped_and_says_so(self) -> None:
@@ -1738,8 +1786,7 @@ class WaitingTest(unittest.TestCase):
         self.assertLess(item.index("choose A or B"), item.index("waited"))
 
     def test_the_queue_and_the_record_view_show_the_same_count(self) -> None:
-        # "38 jobs in the todo queue but 40 on the list of waiting for an agent": the
-        # queue section counts queued records, and so does the To Do column.
+        # The Upcoming column counts queued records when there are no planned jobs.
         page = data(
             queued=[queued("q-0001"), queued("q-0002"), queued("q-0003")],
             repeated_defects=[
@@ -1754,10 +1801,10 @@ class WaitingTest(unittest.TestCase):
             ],
         )
         html = render_board(page)
-        queue = html.split("<h2>Queued", 1)[1].split("</section>", 1)[0]
-        todo = html.split("To Do", 1)[1].split("In Progress", 1)[0]
-        self.assertIn("count'>3</span>", queue)
-        self.assertIn("count'>3</span>", todo)
+        upcoming = html.split("<section id='upcoming'", 1)[1].split("</section>", 1)[0]
+        self.assertIn("count'>3</span>", upcoming)
+        for item_id in ("q-0001", "q-0002", "q-0003"):
+            self.assertIn(item_id, upcoming)
         front = html.split("<h2>For the front door", 1)[1].split("</section>", 1)[0]
         self.assertIn(
             "d-0001", front, "the defect warning is the front door's, not a queue item"
@@ -1770,8 +1817,8 @@ class WaitingTest(unittest.TestCase):
             agents=[agent("verifier", status="idle")],
         )
         html = render_board(page)
-        queue = html.split("<h2>Queued", 1)[1].split("</section>", 1)[0]
-        self.assertIn("count'>2</span>", queue, "two queued records, two")
+        upcoming = html.split("<section id='upcoming'", 1)[1].split("</section>", 1)[0]
+        self.assertIn("count'>2</span>", upcoming, "two queued records, two")
         front = html.split("<h2>For the front door", 1)[1].split("</section>", 1)[0]
         self.assertIn("no answer", front, "the quiet step is a warning, not a queue item")
         self.assertNotIn("q-0001", front, "a queued item is never a warning")
@@ -1780,10 +1827,9 @@ class WaitingTest(unittest.TestCase):
         for count in (0, 1, 5):
             page = data(queued=[queued(f"q-{index:04d}") for index in range(count)])
             html = render_board(page)
-            queue = html.split("<h2>Queued", 1)[1].split("</section>", 1)[0]
-            todo = html.split("To Do", 1)[1].split("In Progress", 1)[0]
-            self.assertIn(f"count'>{count}</span>", queue)
-            self.assertIn(f"count'>{count}</span>", todo)
+            upcoming = html.split("<section id='upcoming'", 1)[1].split("</section>", 1)[0]
+            self.assertIn(f"count'>{count}</span>", upcoming)
+            self.assertEqual(upcoming.count("data-card='queued:"), count)
 
     def test_the_render_is_a_smoke_not_a_benchmark(self) -> None:
         # A generous ceiling, not a measurement: the point is that a page draw stays
@@ -1857,7 +1903,7 @@ class FilterTest(unittest.TestCase):
         html = render_board(data(tasks=[task()], jobs=[job()]))
         waiting = html.index("Waiting on you")
         self.assertLess(waiting, html.index("Filters"), "what waits on him stays first")
-        self.assertLess(waiting, html.index("To Do"))
+        self.assertLess(waiting, html.index("Upcoming"))
         # No filterable row, and no empty state, sits in his section.
         section = html[waiting : html.index("Running now")]
         self.assertNotIn("data-filter", section)
@@ -1873,7 +1919,13 @@ class FilterTest(unittest.TestCase):
 
 
 class KanbanTest(unittest.TestCase):
-    """The three columns, labels, the Done collapse, and the filter on the cards."""
+    """Upcoming, In Progress and Done, the Done 24h cut, and the filter on cards."""
+
+    @staticmethod
+    def section(html: str, ident: str) -> str:
+        marker = f"<section id='{ident}'"
+        start = html.index(marker)
+        return html[start : html.index("</section>", start)]
 
     def test_the_three_columns_and_what_falls_in_each(self) -> None:
         html = render_board(
@@ -1881,24 +1933,53 @@ class KanbanTest(unittest.TestCase):
                 queued=[queued("q-0001")],
                 jobs=[
                     job("j-0001"),
-                    job("j-0002", status=CLOSED, closed_at="2026-09-27T10:00:00Z"),
+                    job("j-0002", status=CLOSED, closed_at=now_iso()),
+                    job("j-0003"),
+                    job("j-0004", merged_at=now_iso()),
                 ],
                 tasks=[
                     task("t-0001", job=None),
-                    task("t-0002", job=None, status=REPORTED, answer="done"),
-                    task("t-0003", job=None, status="abandoned"),
+                    task(
+                        "t-0002",
+                        job=None,
+                        status=REPORTED,
+                        answer="done",
+                        reported_at=now_iso(),
+                    ),
+                    task("t-0003", job=None, status="abandoned", abandoned_at=now_iso()),
+                    task("t-0004", job="j-0003", status=REPORTED, reported_at=now_iso()),
                 ],
             )
         )
-        todo = html[html.index("rows-todo") : html.index("rows-doing")]
-        doing = html[html.index("rows-doing") : html.index("rows-done")]
-        done = html[html.index("rows-done") :]
-        self.assertIn("q-0001", todo, "a queued item is To Do")
-        self.assertIn("j-0001", doing, "an open job is In Progress")
-        self.assertIn("t-0001", doing, "an open step with no job is In Progress")
-        self.assertIn("j-0002", done, "a closed job is Done")
-        self.assertIn("t-0002", done, "an answered step with no job is Done")
+        upcoming = self.section(html, "upcoming")
+        doing = self.section(html, "in-progress")
+        done = self.section(html, "done")
+        self.assertIn("q-0001", upcoming, "a queued item is Upcoming")
+        self.assertIn("j-0001", upcoming, "a planned job with no steps is Upcoming")
+        self.assertIn("j-0003", doing, "an open job with a step is In Progress")
+        self.assertIn("t-0001", doing, "an open standalone task is In Progress")
+        self.assertIn("j-0002", done, "a recently closed job is Done")
+        self.assertIn("j-0004", done, "a merged job is Done even if status says open")
+        self.assertIn("t-0002", done, "a recently answered task is Done")
         self.assertIn("t-0003", done, "an abandoned step is kept in Done, never hidden")
+
+    def test_done_shows_only_the_last_24_hours_and_older_done_is_a_disclosure(self) -> None:
+        recent_job = job("j-0001", status=CLOSED, closed_at=now_iso())
+        old_job = job("j-0002", status=CLOSED, closed_at="2026-01-01T00:00:00Z")
+        recent_task = task("t-0001", job=None, status=REPORTED, reported_at=now_iso())
+        old_task = task("t-0002", job=None, status=REPORTED, reported_at="2026-01-01T00:00:00Z")
+        html = render_board(data(jobs=[recent_job, old_job], tasks=[recent_task, old_task]))
+        done = self.section(html, "done")
+        self.assertIn("j-0001", done)
+        self.assertIn("t-0001", done)
+        self.assertNotIn("j-0002", done)
+        self.assertNotIn("t-0002", done)
+        older = self.section(html, "older")
+        self.assertIn("Older done (2)", older)
+        self.assertIn("rows-older-done", older)
+        self.assertIn("j-0002", older)
+        self.assertIn("t-0002", older)
+        self.assertLess(html.index("id='done'"), html.index('id="all-records"'))
 
     def test_a_step_closed_on_its_report_reads_answered(self) -> None:
         # A step that reports now closes itself, so a closed status alone would
@@ -1911,47 +1992,46 @@ class KanbanTest(unittest.TestCase):
                         job=None,
                         status=CLOSED,
                         answer="the refund page is missing",
-                        closed_at="2026-09-27T10:00:00Z",
+                        closed_at=now_iso(),
                     )
                 ]
             )
         )
-        done = html[html.index("rows-done") :]
+        done = self.section(html, "done")
         self.assertIn("answered", done)
         self.assertNotIn("no answer came", done)
 
     def test_a_job_and_its_step_are_one_card(self) -> None:
         html = render_board(data(jobs=[job("j-0001")], tasks=[task("t-0001", job="j-0001")]))
-        doing = html[html.index("rows-doing") : html.index("rows-done")]
+        doing = self.section(html, "in-progress")
         self.assertIn("j-0001", doing)
-        self.assertNotIn("t-0001", doing, "the step is folded into the job's card")
+        self.assertEqual(doing.count("<div class='card'"), 1, "one card for the job")
+        self.assertNotIn("card-task-t-0001", doing, "the step is not a second card")
+        self.assertIn("data-step='t-0001'", doing, "the step is on the job timeline")
 
     def test_a_done_card_shows_no_reason(self) -> None:
         # A finished change waits on nothing, so its card carries no reason line.
-        closed = job("j-0001", status=CLOSED, closed_at="2026-09-27T10:00:00Z")
+        closed = job("j-0001", status=CLOSED, closed_at=now_iso())
         html = render_board(data(jobs=[closed], agents=[agent("maker", status="working")]))
-        done = html[html.index("rows-done") :]
+        done = self.section(html, "done")
         self.assertNotIn("maker is working", done)
         self.assertNotIn("checking it", done)
 
     def test_a_failed_step_with_no_job_is_on_the_board(self) -> None:
-        # A FAILED dispatch is not open, has no answer, and is neither abandoned
-        # nor closed. It must still land somewhere, so a not-open job-less step is
-        # Done - the same exhaustive bucket the jobs loop uses - and never missing
-        # from the page.
+        # A FAILED dispatch is not open, has no answer, and has no recorded finish
+        # time, so it sits in Older done instead of vanishing.
         failed = task("t-0001", job=None, status=FAILED)
         html = render_board(data(tasks=[failed]))
-        done = html[html.index("rows-done") :]
-        self.assertIn("t-0001", done, "a failed job-less step must not disappear")
-        self.assertIn(">failed<", done, "a stopped step is not called in progress")
+        older = self.section(html, "older")
+        self.assertIn("t-0001", older, "a failed job-less step must not disappear")
+        self.assertIn(">failed<", older, "a stopped step is not called in progress")
 
-    def test_the_collapsed_done_header_names_the_abandoned_count(self) -> None:
-        # Abandoned work must not sit unseen behind the collapse, so the header
-        # says how many stopped without an answer.
-        gone = task("t-0001", job=None, status="abandoned")
+    def test_the_done_column_names_abandoned_work(self) -> None:
+        gone = task("t-0001", job=None, status="abandoned", abandoned_at=now_iso())
         html = render_board(data(tasks=[gone]))
-        done = html[html.index("column done") :]
-        self.assertIn("count'>(1, 1 abandoned)</span>", done)
+        done = self.section(html, "done")
+        self.assertIn("abandoned, no answer came", done)
+        self.assertIn("1 abandoned without an answer", done)
 
     def test_the_labels_are_recorded_and_coloured(self) -> None:
         html = render_board(
@@ -1972,32 +2052,271 @@ class KanbanTest(unittest.TestCase):
         self.assertIn('data-severity="blocker"', html)
         self.assertIn('data-phase="pre-launch"', html)
 
-    def test_the_done_column_is_collapsed_with_a_count_and_a_cap(self) -> None:
-        closed = [
-            job(f"j-{n:04d}", status=CLOSED, closed_at="2026-09-27T10:00:00Z")
-            for n in range(1, 4)
-        ]
+    def test_the_done_column_shows_its_recent_count_without_a_cap(self) -> None:
+        closed = [job(f"j-{n:04d}", status=CLOSED, closed_at=now_iso()) for n in range(1, 4)]
         html = render_board(data(jobs=closed))
-        done = html[html.index("column done") :]
-        self.assertIn("<details>", done, "Done is collapsed by default")
+        done = self.section(html, "done")
         self.assertIn("colhead'>Done</span>", done)
-        self.assertIn("count'>(3)</span>", done, "the count is visible with the collapse")
-        self.assertIn('data-cap="20"', done)
-        self.assertIn('data-order="newest"', done)
-        self.assertIn("the filter reaches the rest", done)
-        # Every card is on the page, so the filter can reach the rest of Done.
+        self.assertIn("count'>3</span>", done)
+        self.assertNotIn("data-cap", done)
         for n in range(1, 4):
             self.assertIn(f"j-{n:04d}", done)
+        self.assertIn("Older done (0)", html)
 
-    def test_the_filter_reaches_every_card_and_lifts_the_cap(self) -> None:
+    def test_the_filter_reaches_every_card(self) -> None:
         html = render_board(data(queued=[queued()], jobs=[job()]))
         rows = [row for row in re.findall(r"<tr([^>]*)>", html) if "data-repo=" in row]
         self.assertGreaterEqual(len(rows), 2, "the queued card and the job card")
         for row in rows:
-            self.assertNotIn("data-card", row)
-        # The cap is a default only: a filter is never capped, so it reaches the rest.
-        self.assertIn("narrowed ? 0 : capOf(body)", html)
+            self.assertNotIn("cap=", row)
         self.assertIn("row.hidden = !show", html)
+
+
+class CardContextTest(unittest.TestCase):
+    """Each card carries the brief, timeline, answers, state and its questions."""
+
+    @staticmethod
+    def card(html: str, anchor: str) -> str:
+        start = html.index(f"id='{anchor}'")
+        return html[start : html.index("</td>", start)]
+
+    def test_job_card_carries_brief_timeline_answers_state_and_questions(self) -> None:
+        j1 = job(
+            "j-0001",
+            title="the refund change",
+            effect="a customer sees the refund window",
+            pr="118",
+        )
+        j2 = job("j-0002", title="the other change")
+        tasks = [
+            task(
+                "t-0001",
+                job="j-0001",
+                shape="scout",
+                agent="verifier",
+                question="read the terms",
+                brief="scout: read the terms page",
+                status=REPORTED,
+                answer="terms need 14 days",
+                dispatched_at="2026-09-27T09:00:00Z",
+                reported_at="2026-09-27T10:00:00Z",
+            ),
+            task(
+                "t-0002",
+                job="j-0001",
+                shape="ship",
+                agent="maker",
+                question="add the refund page",
+                brief="ship: add the page",
+                status=REPORTED,
+                answer="the page is live",
+                dispatched_at="2026-09-27T10:30:00Z",
+                reported_at="2026-09-27T11:00:00Z",
+                branch="task/refund",
+                commit="abc1234",
+            ),
+            task(
+                "t-0003",
+                job="j-0001",
+                shape="ship",
+                agent="maker",
+                question="refund window?",
+                brief="ship: choose the window",
+                status=REPORTED,
+                answer="the report says X",
+                reported_at="2026-09-27T11:30:00Z",
+                owner_item="14 days or 30?",
+                owner_item_at="2026-09-27T12:00:00Z",
+                owner_detail="A costs X.",
+            ),
+            task(
+                "t-0009",
+                job="j-0002",
+                question="other work",
+                brief="ship: other",
+                shape="ship",
+                status=REPORTED,
+                reported_at="2026-09-27T11:00:00Z",
+            ),
+        ]
+        html = render_board(
+            data(
+                jobs=[j1, j2],
+                tasks=tasks,
+                pr_urls={"j-0001": "https://github.com/o/r/pull/118"},
+            )
+        )
+        card = self.card(html, "card-job-j-0001")
+        other = self.card(html, "card-job-j-0002")
+        self.assertIn("PR 118", card, "the change's one number is the PR when recorded")
+        self.assertIn("https://github.com/o/r/pull/118", card, "PR link when URL available")
+        self.assertIn("the refund change", card)
+        self.assertIn("a customer sees the refund window", card)
+        self.assertIn("in progress", card)
+        self.assertIn("scout: read the terms page", card, "the brief is on the card")
+        self.assertIn("Research answer", card)
+        self.assertIn("terms need 14 days", card)
+        self.assertIn("Worker result", card)
+        self.assertIn("the page is live", card)
+        self.assertIn("abc1234", card)
+        self.assertIn("14 days or 30?", card)
+        self.assertIn("reply with your answer", card)
+        self.assertIn("A costs X.", card)
+        self.assertIn("task t-0003", card)
+        self.assertIn("task/refund", card)
+        self.assertIn("the report says X", card)
+        self.assertIn("since 2026-09-27", card)
+        self.assertNotIn("14 days or 30?", other, "a question stays on its own card")
+        self.assertNotIn("terms need 14 days", other)
+        self.assertNotIn("PR 118", other)
+
+    def test_latest_research_answer_is_shown_first(self) -> None:
+        j = job("j-0001")
+        tasks = [
+            task(
+                "t-0001",
+                job="j-0001",
+                shape="scout",
+                answer="older research answer",
+                dispatched_at="2026-09-27T09:00:00Z",
+                reported_at="2026-09-27T10:00:00Z",
+                status=REPORTED,
+            ),
+            task(
+                "t-0002",
+                job="j-0001",
+                shape="scout",
+                answer="newer research answer",
+                dispatched_at="2026-09-27T11:00:00Z",
+                reported_at="2026-09-27T12:00:00Z",
+                status=REPORTED,
+            ),
+        ]
+        card = self.card(render_board(data(jobs=[j], tasks=tasks)), "card-job-j-0001")
+        self.assertLess(
+            card.index("newer research answer"),
+            card.index("older research answer"),
+            "the latest answer is shown first",
+        )
+        self.assertEqual(card.count("Research answer"), 2, "each scout answer stays a step")
+
+    def test_an_answered_decision_stays_on_the_card_with_its_answer(self) -> None:
+        j = job("j-0001")
+        answered = task(
+            "t-0001",
+            job="j-0001",
+            open_decision="14 days or 30?",
+            decision_answer="14 days",
+            decision_answered_at="2026-09-27T12:00:00Z",
+            created_at="2026-09-27T09:00:00Z",
+        )
+        html = render_board(data(jobs=[j], tasks=[answered]))
+        card = self.card(html, "card-job-j-0001")
+        self.assertIn("14 days or 30?", card)
+        self.assertIn("Answer: 14 days", card)
+        self.assertIn("answered", card)
+        self.assertEqual(waiting_on_you(data(jobs=[j], tasks=[answered])), [])
+
+    def test_queued_card_carries_why_and_brief(self) -> None:
+        q = queued(
+            "q-0001", question="add the refund page", brief="ship: add the page", why="busy"
+        )
+        card = self.card(render_board(data(queued=[q])), "card-queued-q-0001")
+        self.assertIn("add the refund page", card)
+        self.assertIn("ship: add the page", card)
+        self.assertIn("why: busy", card)
+        self.assertIn("agent maker", card)
+
+
+class CatchupBandTest(unittest.TestCase):
+    """The catch-up band is first and its numbers agree with owner and catch-up."""
+
+    @staticmethod
+    def section(html: str, ident: str) -> str:
+        marker = f"<section id='{ident}'"
+        start = html.index(marker)
+        return html[start : html.index("</section>", start)]
+
+    def test_catchup_band_order_and_counts_agree(self) -> None:
+        waiting_task = task(
+            "t-0001",
+            job=None,
+            open_decision="14 days or 30?",
+            created_at="2026-09-27T08:00:00Z",
+            dispatched_at="2026-09-27T08:00:00Z",
+        )
+        open_task = task(
+            "t-0002",
+            job=None,
+            question="run the suite",
+            dispatched_at="2026-09-27T09:10:00Z",
+        )
+        merged_recent = job(
+            "j-0001",
+            title="new refund",
+            effect="a customer sees 14 days",
+            status=CLOSED,
+            merged_at="2026-09-27T10:00:00Z",
+            closed_at="2026-09-27T10:00:00Z",
+        )
+        merged_old = job(
+            "j-0002",
+            title="old change",
+            effect="older change",
+            status=CLOSED,
+            merged_at="2026-09-27T07:00:00Z",
+            closed_at="2026-09-27T07:00:00Z",
+        )
+        report = DependencyReport(
+            pull_requests=(
+                PullRequest(
+                    repo="myrepo",
+                    number=12,
+                    title="bump the parser",
+                    failing_check="test",
+                    red_since="2026-09-27T08:00:00Z",
+                ),
+            )
+        )
+        page = data(
+            tasks=[waiting_task, open_task],
+            jobs=[merged_recent, merged_old],
+            dependency_prs=report,
+            last_looked="2026-09-27T09:00:00Z",
+        )
+        html = render_board(page)
+        order = [
+            "Waiting on you",
+            "Dependency pull requests",
+            "Running now",
+            "What landed since you last looked",
+            "Upcoming",
+            "In Progress",
+            "Done",
+            "All records",
+        ]
+        positions = [html.index(item) for item in order]
+        self.assertEqual(positions, sorted(positions), "catch-up band is first")
+
+        needs = self.section(html, "needs")
+        self.assertIn(f"count'>{len(waiting_on_you(page))}</span>", needs)
+        self.assertIn("count'>1</span>", needs)
+        running = self.section(html, "running")
+        self.assertIn(f"count'>{len(open_tasks(page.tasks))}</span>", running)
+        landed_since = [
+            item
+            for item in catchup_mod.landed(page.jobs)
+            if item.at >= (page.last_looked or "")
+        ]
+        self.assertEqual(len(landed_since), 1)
+        changed = self.section(html, "changed")
+        self.assertIn("count'>1</span>", changed)
+        self.assertIn("a customer sees 14 days", changed)
+        self.assertNotIn("older change", changed)
+        dependencies = self.section(html, "dependencies")
+        self.assertIn("PR #12", dependencies)
+        self.assertIn("bump the parser", dependencies)
+        self.assertIn("test", dependencies, "the red check is on the compact line")
 
 
 class ModelRollupTest(unittest.TestCase):
@@ -2153,8 +2472,8 @@ class PlainNameTest(unittest.TestCase):
         # The card face carries the words; the raw status is still on the row, so
         # the status filter still works.
         html = render_board(data(jobs=[job()]))
-        doing = html[html.index('id="rows-doing"') :]
-        row = re.search(r"<tr([^>]*)>", doing).group(1)
+        todo = html[html.index('id="rows-todo"') : html.index('id="rows-doing"')]
+        row = re.search(r"<tr([^>]*)>", todo).group(1)
         self.assertIn('data-status="open"', row)
         self.assertIn('data-filter="status"', html)
 
@@ -2219,10 +2538,10 @@ class PlainNameTest(unittest.TestCase):
         self.assertIn("a second page opens in context", html)
         self.assertIn("passed", html)
         # The title opens the card; the id follows on the identification line.
-        doing = html[html.index("rows-doing") :]
+        todo = html[html.index("rows-todo") : html.index("rows-doing")]
         self.assertLess(
-            doing.index("the page-context fix"),
-            doing.index(named.id),
+            todo.index("the page-context fix"),
+            todo.index(named.id),
             "the title comes before the id",
         )
 
@@ -2234,8 +2553,8 @@ class PlainNameTest(unittest.TestCase):
         self.assertIn("state", names)
         named = job(title="the busy-board fix")
         html = render_board(data(jobs=[named]))
-        doing = html[html.index('id="rows-doing"') :]
-        row = re.search(r"<tr([^>]*)>", doing).group(1)
+        todo = html[html.index('id="rows-todo"') : html.index('id="rows-doing"')]
+        row = re.search(r"<tr([^>]*)>", todo).group(1)
         self.assertIn('data-title="the busy-board fix"', row)
         self.assertIn('data-state="in progress"', row)
         for name in ("title", "state"):

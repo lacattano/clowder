@@ -68,16 +68,19 @@ and a browser tab re-reads it every 15 seconds: there is no server and nothing t
 page is drawn from the state file only. It never asks the multiplexer, so a save pays for a page
 and not for a probe; `clowder board --live` adds the live roster when you want it.
 
-It leads with four sections in the order you read them: what waits on you (one line each, newest
-first, the number to reply with, and how long it has waited), what is running now (agent, step,
-what it is doing, how long), the front door's queue (one line each, with why it waits), and what
-finished in the last 24 hours. Everything older - the kanban, the answers, the dropped items, the
-filters, the full history - is behind one "show all history" toggle, and no brief is printed on
+It leads with the catch-up band in the order you read it: what waits on you (one line each,
+newest first, the number to reply with, and how long it has waited), the compact dependency
+pull request line, what is running now (agent, step, what it is doing, how long), and what
+landed since you last looked. Below that is the three-column Kanban over the record: Upcoming
+(queued items and planned jobs with no steps), In Progress (open jobs with steps and standalone
+open tasks), and Done (only work finished in the last 24 hours; older done is a disclosure).
+Each card carries the brief, the step timeline with its research and ship answers, the state,
+and its questions with references; one card per change and one number on it. Everything else -
+filters, older done, full changed history, agents and their spaces, answers, dropped queue
+items, and the model rollup - is behind one "All records" toggle, and no brief is printed on
 the first screen: long text is clipped to a couple of lines and folded behind a click. A step or
 a job whose state cannot be read says "unknown", never "fine". Opening the page records the look;
 a draw by another command does not.
-The records follow: the filterable cards, agents and their spaces, answers, dropped queue items,
-and the model rollup.
 
 The page reloads itself only while something is in flight, and says plainly when nothing has
 changed since a given time. It needs no server.
@@ -98,7 +101,7 @@ changed since a given time. It needs no server.
 
 ## Status
 
-**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1220
+**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1227
 tests, no dependencies. `/calm` is not built yet. The design, the decisions and the reasoning are
 in [DESIGN.md](DESIGN.md).
 

@@ -198,6 +198,17 @@ def build(
     tasks = store.all()
     jobs = store.all_jobs()
     jobs_by_id = {job.id: job for job in jobs}
+    pr_urls: dict[str, str] = {}
+    for job in jobs:
+        if not job.pr:
+            continue
+        stored = job.extra.get("pr_url")
+        if isinstance(stored, str) and stored:
+            pr_urls[job.id] = stored
+            continue
+        derived = gitcmd.github_pr_url(job.repo_path, job.pr)
+        if derived:
+            pr_urls[job.id] = derived
     record_path = defects_path_override or defects_path(store.path)
     defect_entries, defects_note = read_defects(DefectStore(record_path))
     open_job_ids = [job.id for job in jobs if job.is_open]
@@ -282,4 +293,5 @@ def build(
         ],
         defects_note=defects_note,
         dependency_prs=dependency_prs,
+        pr_urls=pr_urls,
     )
