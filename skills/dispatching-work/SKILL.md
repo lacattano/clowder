@@ -304,8 +304,7 @@ clowder dispatch myrepo-verifier myrepo "scout: run the unit tests and report" -
 ### The brief
 
 1. **Shape** - `ship` (change a repo, deliver a diff) or `scout` (change nothing, deliver a
-   report). Pass the same word to `--shape`; `--shape` defaults to `ship`, so a scout must
-   say so there, not only in the brief.
+   report). Pass the same word to `--shape`; it defaults to `ship`, so a scout must say so there too.
 2. **The job** - the exact command, the working directory, and the test that says it passed.
    A **ship** needs a place: `--job` to put its save on that job's branch, or `--worktree`
    when the folder is deliberate. A ship with neither is refused before anything is sent,
@@ -313,6 +312,8 @@ clowder dispatch myrepo-verifier myrepo "scout: run the unit tests and report" -
 3. **Who receives the answer** - you, unless the user is the reader. Say so.
 4. **What to report** - and what to ignore.
 5. **What not to do** - in particular: do not start a heavy run without an explicit go-ahead.
+
+If you already know the level, name it in the brief (repo, clowder or pi; `docs/where-a-rule-lives.md`).
 
 ### A question is not asked until it is on the board
 
@@ -351,10 +352,9 @@ cost time, written by `clowder defects add`.
 
 ### Bounds on a search
 
-A brief that asks for a search must state its bounds. A search with no bounds means read
-everything, and a worker cannot tell a narrow question from a wide one: "what else holds a copy"
-is a file question if you write it that way, and a read of the whole home directory if you do
-not.
+A brief that asks for a search must state its bounds. A search with no bounds means read everything,
+and a worker cannot tell a narrow question from a wide one: "what else holds a copy" is a file
+question if you write it that way, and a read of the whole home directory if you do not.
 
 Every search brief names four things:
 
