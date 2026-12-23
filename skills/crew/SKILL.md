@@ -80,6 +80,9 @@ are in `/skill:dispatching-work`; what a ship must prove before its first edit i
 - Set `re=` to the id of the message being answered.
 - Ask for exactly one decision. Do not dump a list of questions.
 - Sending is asynchronous: it returns delivery, not the answer. Never wait on it.
+- **A bus send is a notification, not the record.** When `agent_send` gets no ACK (5s
+  timeout), retry once after about 10 seconds and do not block on it. The durable report is
+  `clowder step report`, and the front door reads the job record.
 - Copy addresses from `list_peers`, and re-run it immediately before sending. Never reuse an
   address from earlier in the session: reloading the panes renumbers them, and a remembered
   address fails silently - the job reaches the wrong agent and looks delivered.
