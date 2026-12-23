@@ -24,7 +24,7 @@ row you cannot answer is written "n/a, because ...", not left out.
 | 1 | **Problem fit.** Does this change solve the problem that was actually reported? Restate that problem in one line, then say how the diff meets it. | A change that fixes a symptom, or the wrong problem. |
 | 2 | **Approach.** Is this the right approach, or a workaround that will need replacing? What simpler approach was rejected, and why? | A clever fix where a plain one would do; an approach chosen before the problem was understood. |
 | 3 | **Simplest form.** Is this the smallest change that works? Name anything added that nothing uses. | Over-build: a new abstraction, option, file or surface with no user. |
-| 4 | **Coupling.** What does it depend on, and what now depends on it? Does it add a dependency, a new file contract, or an exported name? | A hidden dependency; a new contract other code must honour; a change that is hard to remove later. |
+| 4 | **Coupling.** What does it depend on, and what now depends on it? Does it add a dependency, a new file contract, or an exported name? Does the change belong at this level? If it changes a rule, doc or guard, read `docs/where-a-rule-lives.md`. | A hidden dependency; a new contract other code must honour; a change that is hard to remove later. |
 | 5 | **Edge cases.** Empty, missing, duplicate, concurrent, very large, unicode, first run, no network? | A happy-path-only change that breaks on real input. |
 | 6 | **Error paths.** When it fails, what happens? Is the failure loud, or does it look like success? | Silent failure that reads as success. |
 | 7 | **Tests check behaviour.** Do the tests assert what a user would see, or the names of internal functions? | Tests that keep passing after the behaviour breaks. |
