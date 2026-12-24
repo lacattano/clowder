@@ -891,7 +891,9 @@ well". Measured on this box: a plain command took 0.9s, `clowder agents` 3.3s, `
   timer that redraws the page while work runs - would cost a render per tick; at the measured
   0.23s for a state change on a small state, and 3.15s on this record, that is 27s to 6 minutes of
   CPU per hour per open page, plus a process to start and stop. The meta refresh costs a file read
-  and no daemon, so it is the cheaper one and there is still no server or port to manage. A page
+  and no daemon, so it is the cheaper one and there is still no server or port to manage; the
+  optional keeper in decision 46 redraws the file only while a step is open, once the Stage 0
+  page was small enough to make that affordable. A page
   on disk cannot see the file change, so idle it refreshes on the way back from a hidden tab - the
   moment a stale copy would be read. Its head carries a whole-second draw stamp and the newest
   record moment the page showed; a redraw compares record with record, so a command that wrote and
@@ -1495,6 +1497,43 @@ language:
 The third heading is required even when the answer is "nothing" - that sentence is the evidence
 the plan held. The shape is in the crew skill with the writing rules, because every report ends
 in words for him, and the reviewer's walkthrough opens with it.
+
+### 46. The board keeper: live while a step runs, no port
+
+Seen 2026-12-24: after Stage 0 cut the default page to about 464 KB, the review's Stage 2 was
+approved. The page was small, but between commands it was still a snapshot: a state save
+rewrote it state-only (no live roster) and nothing redrew it live while a worker ran. A keeper
+process closes that gap without a server or port.
+
+- **`clowder board --watch`.** Starts a detached keeper process (or runs in this process with
+  `--foreground`) with `--interval SECONDS` (default 30, must be positive). It runs only when
+  at least one step is open; with no open step it does not start. `--watch` does not open the
+  page or record a look.
+- **Redraw decision is pure.** `keeper.next_action(WatchState)` returns `stop`, `redraw` or
+  `wait` with a delay: stop on a stop request or zero open steps; redraw when the board is
+  missing, has no live read stamp, the record changed after the last live read, a timestamp is
+  in the future, or the live read is older than the interval; otherwise wait the remainder. It
+  never spins: a successful redraw spaces the next one a full interval from its completion
+  (so a draw that took nearly the interval cannot make the keeper churn), and a failed redraw
+  waits the full interval too.
+- **Honest read stamps.** A keeper draw reads the live roster and stamps `roster_read_at`; the
+  GitHub stamp comes from the dependency cache file's mtime, so a cached or reused report keeps
+  its true read time instead of claiming a fresh read every tick. The page carries
+  `<meta name="clowder-live">` so the keeper can tell a live page from a state-only one.
+- **Files beside the state.** `board-keeper.pid` (pid, start, interval, target, log path),
+  `board-keeper.lock` (non-blocking OS file lock; a second keeper exits without touching the
+  first), `board-keeper.log` (append-only start/redraw/wait/stop/error lines) and
+  `board-keeper.stop` (written by `clowder board --stop`). The keeper checks the stop file in
+  short polls while waiting, cleans its pid and stop files on exit, and a keeper that died
+  leaves the lock released by the OS so the next run logs and replaces the stale pid record.
+  `board --stop` with no running keeper cleans any stale pid/stop state and says so.
+- **No port, no server, no network.** The keeper only calls the same `_board_data` and
+  `write_board` as `clowder board --live`; a sleeping keeper polls only the stop file and the
+  page's mtime, not the state file. A state save rewrites the page, which wakes the wait and
+  makes the next tick redraw live.
+- **Not moved by this decision.** No Stage 2 HTTP server (the review's Option B) was added:
+  the review's recommended keeper is Option A. No GitHub fetch is scheduled by the keeper; the
+  existing dependency cache key still decides when a fresh GitHub read is paid for.
 
 ## Prior art
 
