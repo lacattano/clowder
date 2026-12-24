@@ -412,7 +412,7 @@ class ReadyHandshakeTest(unittest.TestCase):
         self.assertEqual([c[3:] for c in enters], [["enter"]], "Enter is pressed after typing")
         task = next(iter(self.tasks().values()))
         self.assertEqual(task["status"], "dispatched")
-        self.assertIn("look at the page", task["mux_argv"][-1])
+        self.assertTrue(any("look at the page" in part for part in task["mux_argv"]))
         self.assertEqual(task["mux_argv"][:2], [str(self.launcher), "agent"])
         mux_state = json.loads(self.mux_state.read_text(encoding="utf-8"))
         agent_state = mux_state["agents"][0]

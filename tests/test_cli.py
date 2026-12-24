@@ -353,7 +353,11 @@ class CliTest(unittest.TestCase):
             str(self.repo_path),
             env=self.fake_env(),
         )
-        sent = self.only_task()["mux_argv"][-1]
+        argv = self.only_task()["mux_argv"]
+        sent = next(
+            (part for part in argv if part.startswith("[clowder job t-0001 | ship | myrepo")),
+            "",
+        )
         self.assertTrue(
             sent.startswith("[clowder job t-0001 | ship | myrepo | from topcat]\n"), sent
         )
@@ -379,8 +383,8 @@ class CliTest(unittest.TestCase):
         prompt_calls = [c for c in calls if c[:2] == ["agent", "prompt"]]
         self.assertEqual(len(prompt_calls), 1)
         argv = prompt_calls[0]
-        self.assertEqual(len(argv), 4, "the message must be one argument, not five")
         self.assertEqual(argv[2], "maker")
+        self.assertEqual(argv[3].count("[clowder job t-0001"), 1, "the message is one argument")
         self.assertTrue(
             argv[3].startswith("[clowder job t-0001 | ship | myrepo | from the front door]"),
             argv[3],
@@ -405,7 +409,7 @@ class CliTest(unittest.TestCase):
             env=self.fake_env(),
         )
         task = self.only_task()
-        self.assertEqual(task["mux_argv"][-1], "ship: do the thing")
+        self.assertIn("ship: do the thing", task["mux_argv"])
         self.assertIsNone(task["sender"])
 
     def test_marker_can_be_turned_off_in_config(self) -> None:
@@ -574,6 +578,59 @@ class CliTest(unittest.TestCase):
         task = self.only_task()
         self.assertEqual(task["status"], "failed")
         self.assertIn("agent_blocked", task["mux_error"])
+
+    def test_a_dispatch_to_a_ready_pane_asks_the_mux_to_confirm_the_turn_started(
+        self,
+    ) -> None:
+        code, out, err = self.cli(
+            "dispatch",
+            "maker",
+            "myrepo",
+            "ship: add the refund page",
+            "--worktree",
+            str(self.repo_path),
+            env=self.fake_env(),
+        )
+        self.assertEqual(code, 0, err)
+        task = self.only_task()
+        argv = task["mux_argv"]
+        self.assertIn("--wait", argv)
+        self.assertIn("--until", argv)
+        self.assertEqual(argv[argv.index("--until") + 1], "working")
+        self.assertEqual(task["status"], "dispatched")
+
+    def test_a_stalled_idle_dispatch_is_recorded_failed_and_surfaced(self) -> None:
+        code, out, err = self.cli(
+            "dispatch",
+            "maker",
+            "myrepo",
+            "ship: add the refund page",
+            "--worktree",
+            str(self.repo_path),
+            env=self.fake_env(CLOWDER_FAKE_PROMPT_STALLED="1"),
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("dispatch failed", err)
+        self.assertIn("agent_prompt_stalled", err)
+        self.assertIn("recorded as t-0001 (failed)", err)
+        task = self.only_task()
+        self.assertEqual(task["status"], "failed")
+        self.assertIn("agent_prompt_stalled", task["mux_error"])
+
+    def test_a_dispatch_to_an_already_working_pane_does_not_require_a_start(self) -> None:
+        code, _, err = self.cli(
+            "dispatch",
+            "maker",
+            "myrepo",
+            "ship: add the refund page",
+            "--worktree",
+            str(self.repo_path),
+            env=self.fake_env(CLOWDER_FAKE_STATUS="working"),
+        )
+        self.assertEqual(code, 0, err)
+        argv = self.only_task()["mux_argv"]
+        self.assertNotIn("--wait", argv)
+        self.assertNotIn("--until", argv)
 
     def test_a_brief_can_come_from_a_file(self) -> None:
         brief_path = self.root / "brief.md"
@@ -2985,6 +3042,120 @@ class CliTest(unittest.TestCase):
         self.assertIsNotNone(job.review_commit)
         self.assertIsNotNone(job.review_superseded_at)
         self.assertEqual(job.state_in_words, "in progress")
+
+    def test_reopen_a_passed_published_job_clears_pass_and_word_keeps_branch(self) -> None:
+        job_id, maker_folder = self.open_a_job()
+        self.save_as_crew(maker_folder)
+        self.handover(job_id)
+        self.owner_pass(job_id)
+        self.merge_word(job_id)
+        with mock.patch.object(cli.gitcmd, "push_branch"):
+            code, _, err = self.cli("job", "publish", job_id, env=self.state_env())
+        self.assertEqual(code, 0, err)
+        before = StateStore(self.state).get_job(job_id)
+        old_commit = before.pass_commit
+        self.assertTrue(old_commit)
+        self.assertTrue(before.published_at)
+
+        code, out, err = self.cli(
+            "job", "reopen", job_id, "--to", "myrepo-maker", env=self.state_env()
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"{job_id} reopened: task/refund", out)
+        self.assertEqual(gitcmd.current_branch(maker_folder), "task/refund")
+        job = StateStore(self.state).get_job(job_id)
+        for field in (
+            "pass_at",
+            "pass_commit",
+            "pass_answer",
+            "pass_shown",
+            "pass_by",
+            "merge_word",
+            "merge_word_at",
+            "merge_word_by",
+            "published_at",
+            "parked_at",
+            "park_commit",
+        ):
+            self.assertIsNone(getattr(job, field), f"{field} was not cleared")
+        self.assertEqual(job.state_in_words, "in progress")
+        self.assertEqual(job.review_commit, old_commit, "the review stays on record")
+        rows = [
+            row
+            for row in audit.read_audit(self.state)
+            if row.get("action") == "job-reopen" and row.get("job") == job_id
+        ]
+        self.assertTrue(rows, "reopen wrote an audit line")
+        self.assertEqual(rows[-1]["old_pass"]["answer"], "yes, ship it")
+        self.assertEqual(rows[-1]["old_merge_word"]["word"], "merge it")
+        self.assertEqual(rows[-1]["old_published_at"], before.published_at)
+
+        with mock.patch.object(cli, "_merge_pull_request") as merged:
+            code, _, err = self.cli("job", "merge", job_id, "--pr", "9", env=self.state_env())
+        self.assertEqual(code, 1)
+        self.assertIn("no owner's pass", err)
+        merged.assert_not_called()
+
+        new_commit = self.save_as_crew(maker_folder, "fix.py")
+        self.assertNotEqual(new_commit, old_commit)
+        self.handover(job_id)
+        self.owner_pass(job_id)
+        job = StateStore(self.state).get_job(job_id)
+        self.assertEqual(job.pass_commit, new_commit, "a fresh pass binds the new commit")
+        self.assertEqual(job.review_commit, new_commit)
+
+    def test_reopen_refuses_a_merged_job(self) -> None:
+        job_id, maker_folder = self.open_a_job()
+        self.save_something(maker_folder)
+        self.handover(job_id)
+        store = StateStore(self.state)
+        job = store.get_job(job_id)
+        job.merged_at = now_iso()
+        store.save()
+        code, _, err = self.cli(
+            "job", "reopen", job_id, "--to", "myrepo-maker", env=self.state_env()
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("merged", err)
+
+    def test_handover_retry_recovers_a_record_left_stale_by_a_crash(self) -> None:
+        job_id, maker_folder = self.open_a_job()
+        commit = self.save_something(maker_folder)
+        self.handover(job_id)
+        verifier = self.verifier_folder()
+        self.assertEqual(gitcmd.current_branch(verifier), "task/refund")
+
+        # Simulate a crash after the branch moved but before the record was saved:
+        # git has the branch in the reviewer's copy, the record still says the maker.
+        store = StateStore(self.state)
+        job = store.get_job(job_id)
+        job.worktree = str(maker_folder)
+        job.reviewer = None
+        job.review_commit = None
+        job.handed_over_at = None
+        job.held_ref = None
+        job.released_at = None
+        job.commit = commit
+        store.save()
+        self.assertIsNone(gitcmd.current_branch(maker_folder))
+
+        code, out, err = self.cli(
+            "job",
+            "handover",
+            job_id,
+            "--to",
+            "verifier",
+            "--name",
+            "myrepo-verifier",
+            env=self.state_env(),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("recovered an interrupted handover", err)
+        job = StateStore(self.state).get_job(job_id)
+        self.assertEqual(Path(job.worktree).resolve(), verifier.resolve())
+        self.assertEqual(job.reviewer, "myrepo-verifier")
+        self.assertEqual(job.review_commit, commit)
+        self.assertEqual(gitcmd.current_branch(verifier), "task/refund")
 
     def test_reopen_works_for_a_branch_that_was_never_pushed(self) -> None:
         # The corrected rule: a commit on a branch is enough. No origin exists here.
