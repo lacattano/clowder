@@ -63,27 +63,30 @@ Add `.worktrees/` to each repo's `.gitignore`.
 ### The board
 
 `clowder board --open` writes one HTML file next to the state file and opens it. Every state
-change rewrites that file from inside the state write itself, so no command has to remember it,
-and a browser tab re-reads it every 15 seconds: there is no server and nothing to press. The
-page is drawn from the state file only. It never asks the multiplexer, so a save pays for a page
-and not for a probe; `clowder board --live` adds the live roster when you want it.
+change rewrites that page from inside the state write, and a browser tab re-reads it every 15
+seconds only while a step is open; there is no server, no port and nothing to press. A save or a
+plain `board` draws from the state file only and never asks the multiplexer; `clowder board
+--live` adds the live roster once. An as-of strip names when the record changed, when the page
+was drawn, when the live roster was read and when GitHub was read, or says "not checked".
 
-It leads with the catch-up band in the order you read it: what waits on you (one line each,
-newest first, the number to reply with, and how long it has waited), the compact dependency
-pull request line, what is running now (agent, step, what it is doing, how long), and what
-landed since you last looked. Below that is the three-column Kanban over the record: Upcoming
-(queued items and planned jobs with no steps), In Progress (open jobs with steps and standalone
-open tasks), and Done (only work finished in the last 24 hours; older done is a disclosure).
-Each card carries the brief, the step timeline with its research and ship answers, the state,
-and its questions with references; one card per change and one number on it. Everything else -
-filters, older done, full changed history, agents and their spaces, answers, dropped queue
-items, and the model rollup - is behind one "All records" toggle, and no brief is printed on
-the first screen: long text is clipped to a couple of lines and folded behind a click. A step or
-a job whose state cannot be read says "unknown", never "fine". Opening the page records the look;
-a draw by another command does not.
+It leads with the catch-up band: what waits on you (one line each, newest first, the change's
+own reply name, the reply word and age - a Decision record, a held change or a merge word),
+dependency pull requests (or one status line when none are open), what is running now, and what
+landed since you last looked. Below that: Upcoming (summary plus the oldest few, the rest behind
+a click), In Progress (compact cards: title, state, one line, age; brief, timeline and questions
+behind a click) and Done for the last 24 hours as compact rows. All records holds filters, older
+done, full changed history, agents and answers; the audit-like history (front-door warnings,
+dropped queue items, model rollup, full older done) is written beside it as
+`board-history.html`. Unknown is said as "unknown", never "fine". Opening the page does not
+record a look: the front door's catchup or `board --looked` does.
 
-The page reloads itself only while something is in flight, and says plainly when nothing has
-changed since a given time. It needs no server.
+While a step is open, `clowder board --watch` starts a small keeper process that redraws the page
+live every `--interval` seconds (default 30), so worker status stays current without a server or
+port; the GitHub stamp keeps its true cache read time, because a keeper draw never fetches it. Its files sit beside the state file: `board-keeper.pid`,
+`board-keeper.log`, `board-keeper.lock` and `board-keeper.stop`. A second watch refuses to start
+while one is held; `clowder board --stop` asks it to stop cleanly; it stops by itself when no step
+is open; a crashed keeper's pid file is cleaned on the next run. The keeper redraws only while a
+step is open and waits between redraws, so it does not churn; it never records a look.
 
 ## What this is not
 
@@ -101,7 +104,7 @@ changed since a given time. It needs no server.
 
 ## Status
 
-**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1247
+**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1265
 tests, no dependencies. `/calm` is not built yet. The design, the decisions and the reasoning are
 in [DESIGN.md](DESIGN.md).
 
@@ -120,6 +123,7 @@ py -3.15 -m clowder job list
 py -3.15 -m clowder job close j-0001
 py -3.15 -m clowder tasks           # what is queued, underway, unanswered
 py -3.15 -m clowder board --open    # the page: what is waiting on you
+py -3.15 -m clowder board --watch   # live keeper while a step is open; --stop to stop it
 py -3.15 -m clowder dispatch myrepo-maker myrepo "ship: add the refund page" --job j-0001
 py -3.15 -m clowder report t-0001
 ```

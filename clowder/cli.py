@@ -13,6 +13,7 @@ import platform
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 import webbrowser
@@ -22,7 +23,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from . import __version__, audit, box, gitcmd, liveboard, load, roster, toolset
+from . import __version__, audit, box, gitcmd, keeper, liveboard, load, roster, toolset
 from . import catchup as catchup_mod
 from . import dependencies as dependencies_mod
 from . import handover as handover_doc
@@ -558,6 +559,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--looked",
         action="store_true",
         help="record that the owner has now seen the page (use after relaying it)",
+    )
+    board.add_argument(
+        "--watch",
+        action="store_true",
+        help=(
+            "keep the page refreshed live in a no-port keeper while a step is open "
+            "(starts in the background; use --foreground to run it here)"
+        ),
+    )
+    board.add_argument(
+        "--foreground",
+        action="store_true",
+        help="with --watch: run the keeper loop in this process instead of spawning one",
+    )
+    board.add_argument(
+        "--stop",
+        action="store_true",
+        help="ask the running board keeper to stop cleanly",
+    )
+    board.add_argument(
+        "--interval",
+        type=float,
+        default=keeper.DEFAULT_INTERVAL_S,
+        metavar="SECONDS",
+        help=(
+            "seconds between live redraws in --watch mode "
+            f"(default: {keeper.DEFAULT_INTERVAL_S:g})"
+        ),
     )
     board.add_argument("--json", action="store_true")
     board.set_defaults(handler=cmd_board)
@@ -6030,17 +6059,18 @@ def _board_data(
         agents, live_ok, note = liveboard.agents_from_state(store), False, None
         roster_read_at = None
 
+    cache = _dependency_cache_path(store)
     report = dependency_report
-    github_read_at = now_iso() if dependency_report is not None else None
     if report is None:
         if read_dependencies:
             report = _dependency_report(config, store)
-            github_read_at = now_iso()
         else:
-            report = dependencies_mod.load_cache(_dependency_cache_path(store))
-            cache = _dependency_cache_path(store)
-            if report is not None and cache.is_file():
-                github_read_at = _cache_stamp(cache)
+            report = dependencies_mod.load_cache(cache)
+    # The GitHub stamp is when the cache file was written, so a cached report or a
+    # reused one keeps its true read time instead of claiming a fresh read on every draw.
+    github_read_at = _cache_stamp(cache) if report is not None else None
+    if report is not None and github_read_at is None and dependency_report is not None:
+        github_read_at = now_iso()
 
     return liveboard.build(
         store,
@@ -6058,9 +6088,167 @@ def _board_data(
     )
 
 
+def _keeper_status(state_path: Path) -> tuple[int, float | None]:
+    """Fresh from disk: how many steps are open, and the newest record moment."""
+    store = StateStore(state_path)
+    tasks = store.all()
+    open_steps = sum(1 for task in tasks if task.is_open)
+    activity = handover_doc.last_activity(store)
+    changed = activity.timestamp() if activity is not None else None
+    return open_steps, changed
+
+
+def _keeper_draw(config: Config, state_path: Path, target: Path) -> Callable[[], None]:
+    """One live redraw: fresh state, live roster, cached GitHub report, no look.
+
+    The keeper draws with `read_dependencies=False`: it loads dependency-cache.json
+    and stamps its mtime instead of running `gh` per repo or rewriting the cache.
+    """
+
+    def draw() -> None:
+        store = StateStore(state_path)
+        data = _board_data(config, store, live=True, read_dependencies=False)
+        write_board(data, target)
+        if data.defects_note:
+            _warn_unreadable_record(data.defects_note)
+
+    return draw
+
+
+def _run_watch(config: Config, store: StateStore, target: Path, interval: float) -> int:
+    return keeper.run_watch(
+        store.path,
+        target,
+        interval=interval,
+        draw=_keeper_draw(config, store.path, target),
+        status=lambda: _keeper_status(store.path),
+    )
+
+
+def _spawn_keeper(config: Config, store: StateStore, target: Path, interval: float) -> int:
+    """Start the keeper as a detached process, unless one is already running."""
+    with keeper.keeper_lock(keeper.lock_path(store.path)) as held:
+        if not held:
+            running = keeper.read_pid_record(store.path) or {}
+            print(
+                f"{PROGRAM}: a board keeper is already running "
+                f"(pid {running.get('pid', '?')}; log {keeper.log_path(store.path)})"
+            )
+            return 0
+    if not any(task.is_open for task in store.all()):
+        print("No step is open; no board keeper started.")
+        return 0
+    argv = [sys.executable, "-m", "clowder"]
+    if config.source is not None:
+        argv += ["--config", str(config.source)]
+    argv += [
+        "--state",
+        str(store.path),
+        "board",
+        "--watch",
+        "--foreground",
+        "--interval",
+        str(interval),
+    ]
+    if target != _board_path(store):
+        argv += ["--out", str(target)]
+    try:
+        if os.name == "nt":
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=flags,
+            )
+        else:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                start_new_session=True,
+            )
+    except OSError as exc:
+        print(f"{PROGRAM}: could not start the board keeper: {exc}", file=sys.stderr)
+        return 1
+    deadline = time.monotonic() + 5.0
+    record: dict[str, object] | None = None
+    while time.monotonic() < deadline:
+        record = keeper.read_pid_record(store.path)
+        if record is not None and record.get("pid") == proc.pid:
+            break
+        if proc.poll() is not None:
+            record = keeper.read_pid_record(store.path)
+            break
+        time.sleep(0.05)
+    if record is None or record.get("pid") != proc.pid:
+        existing = keeper.read_pid_record(store.path)
+        if existing is not None and existing.get("pid") not in (None, proc.pid):
+            print(
+                f"{PROGRAM}: a board keeper is already running "
+                f"(pid {existing.get('pid')}; log {keeper.log_path(store.path)})"
+            )
+            return 0
+        print(
+            f"{PROGRAM}: the board keeper did not stay running; see "
+            f"{keeper.log_path(store.path)}",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"board keeper started: pid {proc.pid}")
+    print(f"log: {keeper.log_path(store.path)}")
+    print(f"stop: {PROGRAM} board --stop")
+    return 0
+
+
+def _stop_keeper(store: StateStore) -> int:
+    """Ask the running keeper to stop; clean stale keeper files when none runs."""
+    with keeper.keeper_lock(keeper.lock_path(store.path)) as held:
+        if held:
+            prior = keeper.read_pid_record(store.path)
+            had_stop = keeper.stop_path(store.path).exists()
+            keeper.remove_pid_file(store.path)
+            keeper.clear_stop_file(store.path)
+            if prior is not None or had_stop:
+                stale_pid = prior.get("pid", "?") if prior else "?"
+                keeper.log_line(store.path, f"cleaned stale keeper state (pid {stale_pid})")
+                print("no board keeper was running; cleaned stale keeper state")
+            else:
+                print("no board keeper is running")
+            return 0
+    record = keeper.read_pid_record(store.path) or {}
+    keeper.request_stop(store.path)
+    print(
+        f"stop requested for board keeper pid {record.get('pid', '?')}; "
+        f"log: {keeper.log_path(store.path)}"
+    )
+    return 0
+
+
 def cmd_board(args: argparse.Namespace) -> int:
     config, store = _context(args)
     target = Path(args.out).expanduser() if args.out else _board_path(store)
+    if args.watch and args.stop:
+        raise UsageError("pass --watch or --stop, not both")
+    if args.foreground and not args.watch:
+        raise UsageError("--foreground is only used with --watch")
+    if args.stop:
+        return _stop_keeper(store)
+    if args.watch:
+        if args.open or args.looked:
+            raise UsageError("--watch does not open the page or record a look")
+        interval = float(args.interval)
+        if interval <= 0:
+            raise UsageError("--interval must be a positive number of seconds")
+        if args.foreground:
+            return _run_watch(config, store, target, interval)
+        return _spawn_keeper(config, store, target, interval)
     # A look is recorded before the page is drawn, because the save below writes the
     # record-only page itself: drawing last means the page the owner opens is the one
     # just built, live roster and all.

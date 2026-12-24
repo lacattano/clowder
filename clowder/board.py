@@ -85,6 +85,9 @@ CHANGED_HEADING = "What landed since you last looked"
 # report a change that did not happen (the same-second false alarm, j-0266).
 DRAWN_META = "clowder-drawn"
 RECORD_META = "clowder-record"
+# When the live roster was read for this page, or empty when the page came from the
+# state record alone. The keeper reads this to tell a live page from a state-only one.
+LIVE_META = "clowder-live"
 
 # A readable line saying what a look is: recorded by the front door's catchup or board
 # --looked, not by a browser open (a file on disk cannot see one).
@@ -2654,6 +2657,7 @@ def render_board(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="{DRAWN_META}" content="{_e(data.drawn_at or data.generated_at)}">
 <meta name="{RECORD_META}" content="{_e(data.last_change_at or data.last_change or "")}">
+<meta name="{LIVE_META}" content="{_e(data.roster_read_at or "")}">
 {refresh_meta}
 <title>{_e(TITLE)}</title>
 <style>{STYLE}</style>
