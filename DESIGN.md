@@ -396,7 +396,14 @@ Now:
 
 - The temp file carries the pid, the thread and a random token, so no two writers share a path.
 - A lock file beside the state serializes a load-modify-save across processes; the OS releases
-  it on exit.
+  it on exit. Since d-0379 the lock is acquired by a bounded non-blocking retry with backoff
+  (60s cap) rather than Windows' blocking `msvcrt.LK_LOCK`, which gave up after about ten
+  seconds with `OSError [Errno 36] Resource deadlock avoided` mid-command and left state stale.
+  The lock is reentrant per thread, a timeout raises a clear StateError ("another clowder
+  command is holding the lock... Nothing was changed"), and a save still writes through a
+  private temp file then atomically replaces the state. A handover that died after the git move
+  is repaired on the next handover: the branch is found in its live holder's folder and the
+  record is completed to that holder before the retry proceeds.
 - The payload carries a `rev`. A save that finds a newer `rev` folds the other writer's records
   in. A record changed by both since load is refused loudly, never overwritten. A lost update is
   never silent.
@@ -658,6 +665,14 @@ Two paths, in order:
 The same guard covers `agent reset`, which types `/new` into the same box. When `--force` sends
 to a box that cannot be read, dispatch presses Enter explicitly after submitting the prompt so
 the brief is never left sitting in the editor as typed text only (d-0319).
+
+**A ready pane must show the turn started.** Seen 2026-12-23/24 (d-0380, tasks t-2200, t-2214,
+t-2226): a dispatch to an idle ready pane was accepted and recorded as dispatched, but the pane
+sat idle until something prompted it again. Dispatch now asks the multiplexer to verify a ready
+(idle or done) pane starts working: the prompt is sent with `--wait --until working`, Herdr's
+observed-activity gate. A stalled prompt comes back `agent_prompt_stalled`, the step is recorded
+`failed` with that error, and the command exits 2 and says so; a working pane is not asked to
+wait for a start it already had. The dispatch timeout still bounds the wait.
 
 **A new agent is not ready until its ready handshake passes.** After a pane is made, its first
 prompt is the role skill line (`/skill:maker`, `/skill:reviewing-changes`, `/skill:researcher`).
@@ -1537,6 +1552,25 @@ process closes that gap without a server or port.
   the review's recommended keeper is Option A. No GitHub fetch is scheduled by the keeper:
   every keeper draw reuses the cache file and its mtime, and only an explicit board or inbox
   command pays for a fresh GitHub read.
+
+### 47. A passed change can be reopened; a crashed handover is repaired
+
+Seen 2026-12-19/21 (q-0555, d-0372): a passed and published change with a red check had no way
+back to its writer. `job reopen` refused any job with a pass or a publication, so a second job
+and pull request were opened on top of the same commit. The reopen rule now:
+
+- **Passed or published but unmerged reopens on the same branch and pull request.** The pass
+  fields (`pass_at`, `pass_commit`, `pass_answer`, `pass_shown`, `pass_by`), the merge word
+  (`merge_word`, `merge_word_at`, `merge_word_by`), `published_at`, parked fields and last merge
+  failure are cleared, so the job reads in progress, leaves the owner's waiting list and needs a
+  fresh pass bound to the new commit before it can merge. The old values are kept in the
+  `job-reopen` audit line. The review fields stay on the record, marked superseded as before.
+- **Merged still refuses.** A job with `merged_at` is history and cannot be reopened.
+- **A crashed handover is recovered on retry** (d-0379): if the branch is checked out in a live
+  agent's folder while the record still names the writer's folder, the next `job handover`
+  completes the record to the actual holder (and warns) instead of refusing on the stale
+  folder. This is the recovery for the lock crash that moved the branch and then failed before
+  saving state.
 
 ## Prior art
 

@@ -32,6 +32,7 @@ behaves like the real thing, so a created agent appears on the next list.
     CLOWDER_FAKE_SESSION_DIR  where a created agent's session file is recorded
     CLOWDER_FAKE_LIST_FAIL    "1" makes the agent list fail
     CLOWDER_FAKE_PROMPT_FAIL  "1" makes prompt submission fail
+    CLOWDER_FAKE_PROMPT_STALLED  "1" makes a --wait prompt return agent_prompt_stalled
     CLOWDER_FAKE_PROMPT_TYPES_ONLY  "1" makes prompt type into the editor but not submit
     CLOWDER_FAKE_PROMPT_DELAY  seconds a prompt takes before it answers, so a
                               slow send can be made to overlap a fast one
@@ -175,6 +176,11 @@ def main(argv: list[str]) -> int:
     if argv[:2] == ["agent", "prompt"]:
         if os.environ.get("CLOWDER_FAKE_PROMPT_FAIL") == "1":
             return _fail("agent_blocked", "the agent is waiting at a dialog")
+        if os.environ.get("CLOWDER_FAKE_PROMPT_STALLED") == "1":
+            return _fail(
+                "agent_prompt_stalled",
+                "the agent did not show a working state after the prompt",
+            )
         target = argv[2] if len(argv) > 2 else ""
         text = argv[3] if len(argv) > 3 else ""
         delay = os.environ.get("CLOWDER_FAKE_PROMPT_DELAY")

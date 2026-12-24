@@ -81,7 +81,10 @@ the work does not go back to it for the push.
 A change that does not hold goes back to its maker with what to fix; you do not finish it
 yourself. Give it back with `clowder job reopen <job-id>` (or `--to AGENT`): the branch returns
 to that agent's space, that agent becomes the job's writer, and the job goes back in progress.
-The reviewer stays the reviewer, so naming the current reviewer is refused.
+The reviewer stays the reviewer, so naming the current reviewer is refused. A passed or
+published-but-unmerged change can be reopened the same way when a check is red or a fix is
+needed: the branch and pull request stay, and the old pass and merge word are cleared so the
+owner gives a fresh pass on the new commit.
 
 The front door records the owner's pass from that report, and his merge word with it.
 You do not record either: they are his, and the tool refuses a worker's name. Once both are on

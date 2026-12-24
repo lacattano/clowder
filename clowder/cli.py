@@ -1518,12 +1518,22 @@ def _deliver(
     # brief is submitted instead of sitting in the box.
     force_unreadable = bool(args.force) and mux.read_input(args.agent) is None
     _refuse_if_input_dirty(mux, args.agent, config, args.force, "the brief")
+    # An idle or done pane can accept the text and still not start a turn (d-0380,
+    # seen t-2200/t-2214/t-2226: recorded dispatched, processed only when prompted
+    # again). For a ready pane, make the multiplexer prove the agent started
+    # working after submission; a stall is a failed dispatch, not a silent one.
+    verify_started = (
+        agent_info is not None
+        and (agent_info.status or "").lower() in ("idle", "done")
+        and not args.wait
+        and not args.until
+    )
     result = mux.prompt(
         args.agent,
         message,
         timeout_s=args.timeout,
-        wait=args.wait,
-        until=args.until,
+        wait=True if verify_started else args.wait,
+        until=("working",) if verify_started else args.until,
     )
     if force_unreadable and result.ok:
         submitted = mux.send_keys(args.agent, ["enter"])
@@ -3888,7 +3898,8 @@ def _move_branch_into(
                 f"{commit[:7]}. Moving it would hand over a branch whose tip is not "
                 "the commit being checked. Nothing was moved."
             )
-        gitcmd.switch_branch(folder, job.branch)
+        if gitcmd.current_branch(folder) != job.branch:
+            gitcmd.switch_branch(folder, job.branch)
     else:
         # A local branch that exists nowhere is rebuilt on the recorded save. That is
         # the case `job pin` exists for; a branch deleted by hand is recovered here.
@@ -3916,6 +3927,68 @@ def _move_branch_into(
     return base_ref
 
 
+def _recover_handover(config: Config, store: StateStore, job: Job) -> bool:
+    """Repair a record left stale by a handover that died after the git move.
+
+    A handover moves the branch first and saves the record last. If the process dies
+    between them (the Errno 36 lock crash of d-0379, or any kill), git has the branch
+    in the reviewer's space while the record still says the writer's folder. Git is
+    the authority: when the branch is checked out in a live agent's folder, the record
+    is completed to that holder so the retry has the true space and reviewer name.
+    Returns True when it repaired something.
+    """
+    if not job.branch:
+        return False
+    writer = job.worktree
+    on_writer = gitcmd.current_branch(writer) if writer else None
+    if writer and on_writer == job.branch:
+        return False
+    try:
+        trees = gitcmd.list_worktrees(job.repo_path)
+    except GitError:
+        trees = []
+    if writer and Path(writer).is_dir():
+        for tree in trees:
+            if tree.branch != job.branch or normalise(tree.path) == normalise(writer):
+                continue
+            tip = gitcmd.commit_of(tree.path, "HEAD") or gitcmd.commit_of(tree.path, job.branch)
+            if not tip:
+                continue
+            holder_name: str | None = None
+            try:
+                agents = _configured_mux(config).list_agents()
+                holder = next(
+                    (
+                        one
+                        for one in agents
+                        if one.cwd and normalise(one.cwd) == normalise(tree.path)
+                    ),
+                    None,
+                )
+                holder_name = holder.name if holder is not None else None
+            except MuxError:
+                holder_name = None
+            if holder_name is None:
+                continue
+            job.held_ref = gitcmd.hold_ref(job.repo_path, job.id, tip)
+            job.released_at = None
+            job.worktree = tree.path
+            job.reviewer = holder_name
+            job.review_commit = tip
+            job.review_superseded_at = None
+            job.handed_over_at = job.handed_over_at or now_iso()
+            job.commit = tip
+            store.save()
+            print(
+                f"{PROGRAM}: warning: recovered an interrupted handover for {job.id}: "
+                f"{job.branch} is in {holder_name}'s space at {tip[:7]}; the record "
+                "now matches git.",
+                file=sys.stderr,
+            )
+            return True
+    return False
+
+
 def cmd_job_handover(args: argparse.Namespace) -> int:
     """Move the job's branch into the reviewer's space, and free the writer's.
 
@@ -3934,6 +4007,7 @@ def cmd_job_handover(args: argparse.Namespace) -> int:
     if not job.is_open:
         raise StateError(f"{job.id} is closed, so there is nothing to hand over.")
 
+    _recover_handover(config, store, job)
     writer = job.worktree
     pending = gitcmd.status_entries(writer)
     if pending and not args.force:
@@ -4071,15 +4145,20 @@ def cmd_job_reopen(args: argparse.Namespace) -> int:
     so naming the current reviewer is refused. The branch is enough on its own: a local
     branch that was never pushed reopens, and only a branch that exists nowhere is
     refused.
+
+    A passed or published-but-unmerged job can be reopened for a fix or a red CI run:
+    the same branch and pull request are kept, and the old pass, merge word and
+    published/parked state are cleared (kept in the audit line) so a fresh pass bound
+    to the new commit is required. A merged job is still refused.
     """
     config, store = _context(args)
     job = store.get_job(args.id)
     if not job.is_open:
         raise StateError(f"{job.id} is {job.state_in_words}, so there is nothing to reopen.")
-    if job.has_pass or job.published_at or job.merged_at:
+    if job.merged_at:
         raise StateError(
-            f"{job.id} is past the review: {job.state_in_words}. Reopen is for a change "
-            "a review sent back, before the owner's pass. Nothing was moved."
+            f"{job.id} is merged at {job.merged_at}, so it cannot be reopened. "
+            "Nothing was moved."
         )
     if not (job.reviewer or job.handed_over_at):
         raise StateError(
@@ -4177,12 +4256,66 @@ def cmd_job_reopen(args: argparse.Namespace) -> int:
     # the verdict could not be recorded at all). `review_superseded_at` says the review
     # is no longer live: the job reads in progress, the owner is not invited to act on
     # it, and a new handover clears it.
+    #
+    # A passed or published-but-unmerged change can be reopened too (q-0555, d-0372):
+    # the branch and pull request stay, but the old pass and merge word are cleared so
+    # the owner must give a fresh pass bound to the new commit after the fix. The old
+    # values go in the audit line so nothing is lost.
+    old_pass: dict[str, object] | None = None
+    if job.pass_at or job.pass_answer or job.pass_shown or job.pass_by or job.pass_commit:
+        old_pass = {
+            "shown": job.pass_shown,
+            "answer": job.pass_answer,
+            "at": job.pass_at,
+            "by": job.pass_by,
+            "commit": job.pass_commit,
+        }
+    old_word: dict[str, object] | None = None
+    if job.merge_word or job.merge_word_at or job.merge_word_by:
+        old_word = {
+            "word": job.merge_word,
+            "at": job.merge_word_at,
+            "by": job.merge_word_by,
+        }
+    old_published_at = job.published_at
+    old_parked_at = job.parked_at
     job.agent = target
     job.worktree = folder
     job.review_superseded_at = now_iso()
     job.released_at = None
     job.commit = tip
+    job.pass_shown = None
+    job.pass_answer = None
+    job.pass_at = None
+    job.pass_by = None
+    job.pass_commit = None
+    job.merge_word = None
+    job.merge_word_at = None
+    job.merge_word_by = None
+    job.published_at = None
+    job.parked_at = None
+    job.park_commit = None
+    job.merge_failed_at = None
+    job.merge_failed_why = None
     store.save()
+
+    who = (getattr(args, "by", None) or config.front_door_name or "unknown").strip()
+    audit.append_audit(
+        store.path,
+        {
+            "action": "job-reopen",
+            "at": job.review_superseded_at,
+            "by": who,
+            "job": job.id,
+            "branch": job.branch,
+            "commit": tip,
+            "agent": target,
+            "old_pass": old_pass,
+            "old_merge_word": old_word,
+            "old_published_at": old_published_at,
+            "old_parked_at": old_parked_at,
+        },
+    )
 
     if args.json:
         _emit_json({"job": job.to_dict(), "agent": target, "holder": folder, "commit": tip})

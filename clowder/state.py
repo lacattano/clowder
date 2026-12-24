@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -473,45 +474,106 @@ def _same_path(value: object, path: str | Path) -> bool:
     return left == right
 
 
+# How long a state writer waits for another command's lock, and the first retry pause.
+# msvcrt's blocking LK_LOCK retries for about ten seconds and then raises errno 36
+# ("Resource deadlock avoided"), which crashed commands mid-way instead of waiting.
+# The wait is now a bounded non-blocking retry with backoff; a holder that dies has
+# its OS lock released and a save never leaves a half-written file (temp + replace).
+LOCK_TIMEOUT_S = 60.0
+LOCK_POLL_S = 0.05
+LOCK_POLL_MAX_S = 0.5
+_LOCK_HELD = threading.local()
+
+
+def _lock_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _try_lock(handle: object) -> None:
+    """Try one non-blocking lock of the first byte; raise OSError when held."""
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)  # type: ignore[attr-defined]
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
+
+
+def _unlock(handle: object) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)  # type: ignore[attr-defined]
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
+
+
 @contextlib.contextmanager
-def file_lock(path: Path) -> Iterator[None]:
+def file_lock(
+    path: Path,
+    *,
+    timeout_s: float = LOCK_TIMEOUT_S,
+    poll_s: float = LOCK_POLL_S,
+) -> Iterator[None]:
     """One writer at a time across processes. The OS releases it on exit.
 
     Public because the defects file sits beside the state file and needs the same
     guarantee: two commands that read, change and write must not interleave.
+
+    Acquisition retries non-blockingly with backoff until the holder releases it or
+    `timeout_s` passes. A lock already held by this thread is re-entered (counted),
+    so a nested save inside a command cannot deadlock itself. On timeout it raises
+    StateError with a clear message instead of an OS traceback or a crash mid-save.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    key = _lock_key(path)
+    held = getattr(_LOCK_HELD, "counts", None)
+    if held is None:
+        held = {}
+        _LOCK_HELD.counts = held
+    if held.get(key, 0) > 0:
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+        return
+
     handle = open(path, "a+b")
+    locked = False
     try:
-        if os.name == "nt":
-            import msvcrt
-
-            # Lock one byte at the start. Windows locks past the end of an empty
-            # file happily, and writing a first byte here would race another
-            # command locking that same byte at the same moment: the write fails
-            # with a permission error while the other holds the range.
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)  # type: ignore[attr-defined]
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        delay = max(0.005, poll_s)
+        while True:
+            try:
+                _try_lock(handle)
+                locked = True
+                break
+            except OSError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise StateError(
+                        f"{path}: another clowder command is holding the lock; "
+                        f"waited {timeout_s:g}s. Nothing was changed - try again."
+                    ) from None
+                time.sleep(min(delay, remaining))
+                delay = min(delay * 2, LOCK_POLL_MAX_S)
+        held[key] = 1
         yield
     finally:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
-        except OSError:
-            pass
-        finally:
-            handle.close()
+        if locked:
+            try:
+                _unlock(handle)
+            except OSError:
+                pass
+        held.pop(key, None)
+        handle.close()
 
 
 @dataclass(frozen=True)

@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -20,6 +21,7 @@ from clowder.state import (
     Queued,
     StateStore,
     Task,
+    file_lock,
 )
 from clowder.timeutil import now_iso
 
@@ -521,6 +523,75 @@ class ConcurrencyTest(unittest.TestCase):
             writer.save()
         self.assertIn("stale save", str(caught.exception))
         self.assertEqual(StateStore(self.path).get("t-0001").answer, "theirs")
+
+
+class FileLockTest(unittest.TestCase):
+    """The state lock retries, never dies with Errno 36, and is reentrant per thread."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "state.json.lock"
+
+    def test_a_contended_lock_waits_then_raises_a_clear_state_error(self) -> None:
+        holder_has_it = threading.Event()
+        release = threading.Event()
+
+        def hold() -> None:
+            with file_lock(self.path, timeout_s=2.0, poll_s=0.01):
+                holder_has_it.set()
+                release.wait(2.0)
+
+        thread = threading.Thread(target=hold)
+        thread.start()
+        self.assertTrue(holder_has_it.wait(2.0))
+        try:
+            with self.assertRaises(StateError) as caught:
+                with file_lock(self.path, timeout_s=0.08, poll_s=0.005):
+                    pass
+        finally:
+            release.set()
+            thread.join(2.0)
+        message = str(caught.exception)
+        self.assertIn("another clowder command is holding the lock", message)
+        self.assertIn("Nothing was changed", message)
+
+    def test_a_waiting_lock_succeeds_as_soon_as_the_holder_releases(self) -> None:
+        holding = threading.Event()
+        release = threading.Event()
+
+        def hold() -> None:
+            with file_lock(self.path, timeout_s=2.0, poll_s=0.01):
+                holding.set()
+                release.wait(2.0)
+
+        thread = threading.Thread(target=hold)
+        thread.start()
+        self.assertTrue(holding.wait(2.0))
+        release.set()
+        thread.join(2.0)
+        with file_lock(self.path, timeout_s=0.5, poll_s=0.01):
+            got_it = True
+        self.assertTrue(got_it)
+
+    def test_a_lock_is_reentrant_for_the_same_thread(self) -> None:
+        with file_lock(self.path, timeout_s=0.1, poll_s=0.01):
+            with file_lock(self.path, timeout_s=0.1, poll_s=0.01):
+                nested = True
+            with file_lock(self.path, timeout_s=0.1, poll_s=0.01):
+                again = True
+        self.assertTrue(nested and again)
+        # Once the outermost lock is released, another thread can take it.
+        acquired = threading.Event()
+
+        def second() -> None:
+            with file_lock(self.path, timeout_s=0.5, poll_s=0.01):
+                acquired.set()
+
+        thread = threading.Thread(target=second)
+        thread.start()
+        thread.join(2.0)
+        self.assertTrue(acquired.is_set())
 
 
 if __name__ == "__main__":
