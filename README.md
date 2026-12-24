@@ -81,8 +81,8 @@ dropped queue items, model rollup, full older done) is written beside it as
 record a look: the front door's catchup or `board --looked` does.
 
 While a step is open, `clowder board --watch` starts a small keeper process that redraws the page
-live every `--interval` seconds (default 30), so worker status and the read stamps stay current
-without a server or port. Its files sit beside the state file: `board-keeper.pid`,
+live every `--interval` seconds (default 30), so worker status stays current without a server or
+port; the GitHub stamp keeps its true cache read time, because a keeper draw never fetches it. Its files sit beside the state file: `board-keeper.pid`,
 `board-keeper.log`, `board-keeper.lock` and `board-keeper.stop`. A second watch refuses to start
 while one is held; `clowder board --stop` asks it to stop cleanly; it stops by itself when no step
 is open; a crashed keeper's pid file is cleaned on the next run. The keeper redraws only while a
@@ -104,7 +104,7 @@ step is open and waits between redraws, so it does not churn; it never records a
 
 ## Status
 
-**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1264
+**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1265
 tests, no dependencies. `/calm` is not built yet. The design, the decisions and the reasoning are
 in [DESIGN.md](DESIGN.md).
 

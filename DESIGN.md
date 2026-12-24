@@ -1516,10 +1516,12 @@ process closes that gap without a server or port.
   never spins: a successful redraw spaces the next one a full interval from its completion
   (so a draw that took nearly the interval cannot make the keeper churn), and a failed redraw
   waits the full interval too.
-- **Honest read stamps.** A keeper draw reads the live roster and stamps `roster_read_at`; the
-  GitHub stamp comes from the dependency cache file's mtime, so a cached or reused report keeps
-  its true read time instead of claiming a fresh read every tick. The page carries
-  `<meta name="clowder-live">` so the keeper can tell a live page from a state-only one.
+- **Honest read stamps.** A keeper draw reads the live roster and stamps `roster_read_at`; it
+  draws with `read_dependencies=False`, so it loads `dependency-cache.json` and the GitHub stamp
+  comes from that file's mtime - it never runs `gh` and never rewrites the cache. A fresh GitHub
+  read happens only on explicit `clowder board` or `clowder inbox`, not on a keeper tick. The
+  page carries `<meta name="clowder-live">` so the keeper can tell a live page from a
+  state-only one.
 - **Files beside the state.** `board-keeper.pid` (pid, start, interval, target, log path),
   `board-keeper.lock` (non-blocking OS file lock; a second keeper exits without touching the
   first), `board-keeper.log` (append-only start/redraw/wait/stop/error lines) and
@@ -1532,8 +1534,9 @@ process closes that gap without a server or port.
   page's mtime, not the state file. A state save rewrites the page, which wakes the wait and
   makes the next tick redraw live.
 - **Not moved by this decision.** No Stage 2 HTTP server (the review's Option B) was added:
-  the review's recommended keeper is Option A. No GitHub fetch is scheduled by the keeper; the
-  existing dependency cache key still decides when a fresh GitHub read is paid for.
+  the review's recommended keeper is Option A. No GitHub fetch is scheduled by the keeper:
+  every keeper draw reuses the cache file and its mtime, and only an explicit board or inbox
+  command pays for a fresh GitHub read.
 
 ## Prior art
 

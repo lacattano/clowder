@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest import mock
 
 from clowder import cli, keeper
+from clowder import dependencies as dependencies_mod
 from clowder.board import BoardData, render_board
+from clowder.config import load_config
+from clowder.dependencies import DependencyReport
 from clowder.state import StateStore
 from tests.support import write_config
 
@@ -322,6 +327,60 @@ class BoardWatchCliTest(unittest.TestCase):
         self.assertIn(
             "stopped: no open step", keeper.log_path(self.state).read_text(encoding="utf-8")
         )
+
+
+class KeeperDrawTest(unittest.TestCase):
+    """A keeper draw reuses the cached GitHub report; it never fetches GitHub itself."""
+
+    def test_keeper_draw_does_not_read_github_or_rewrite_the_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state.json"
+            StateStore(state).save()
+            config = load_config(
+                write_config(
+                    root / "clowder.config.toml",
+                    workspace={"root": str(root)},
+                    state={"path": str(state)},
+                )
+            )
+            cache = root / "dependency-cache.json"
+            dependencies_mod.save_cache(cache, DependencyReport())
+            old = 1_000_000_000
+            os.utime(cache, (old, old))
+            mtime_before = cache.stat().st_mtime_ns
+            content_before = cache.read_text(encoding="utf-8")
+
+            with (
+                mock.patch.object(cli, "_board_agents", return_value=([], False, None)),
+                mock.patch.object(
+                    cli,
+                    "_dependency_report",
+                    side_effect=AssertionError("the keeper must not read GitHub"),
+                ),
+                mock.patch.object(
+                    dependencies_mod,
+                    "read_open",
+                    side_effect=AssertionError("the keeper must not read GitHub"),
+                ),
+                mock.patch.object(cli, "write_board") as written,
+            ):
+                cli._keeper_draw(config, state, root / "board.html")()
+            data = written.call_args[0][0]
+            self.assertEqual(written.call_count, 1)
+            self.assertEqual(
+                cache.stat().st_mtime_ns,
+                mtime_before,
+                "the keeper did not rewrite the dependency cache",
+            )
+            self.assertEqual(cache.read_text(encoding="utf-8"), content_before)
+            self.assertEqual(
+                data.github_read_at,
+                cli._cache_stamp(cache),
+                "the GitHub stamp is the cache file's old mtime, not the tick time",
+            )
+            self.assertIsNotNone(data.dependency_prs, "the cached report was loaded")
+            self.assertIsNotNone(data.github_read_at)
 
 
 if __name__ == "__main__":

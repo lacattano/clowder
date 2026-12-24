@@ -15,7 +15,8 @@ It never opens a socket or port. Its state beside the state file is:
 
 A crashed keeper leaves its pid file behind; the OS drops the lock when it exits, so
 the next keeper cleans the stale record and starts. `clowder board --stop` writes the
-stop file and the keeper exits cleanly, removing its pid, lock and stop state.
+stop file and the keeper exits cleanly, removing its pid and stop state; the empty lock
+file stays on disk, unlocked, and is reused by the next keeper.
 """
 
 from __future__ import annotations

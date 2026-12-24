@@ -6099,11 +6099,15 @@ def _keeper_status(state_path: Path) -> tuple[int, float | None]:
 
 
 def _keeper_draw(config: Config, state_path: Path, target: Path) -> Callable[[], None]:
-    """One live redraw: fresh state, live roster, cached GitHub read rules, no look."""
+    """One live redraw: fresh state, live roster, cached GitHub report, no look.
+
+    The keeper draws with `read_dependencies=False`: it loads dependency-cache.json
+    and stamps its mtime instead of running `gh` per repo or rewriting the cache.
+    """
 
     def draw() -> None:
         store = StateStore(state_path)
-        data = _board_data(config, store, live=True, read_dependencies=True)
+        data = _board_data(config, store, live=True, read_dependencies=False)
         write_board(data, target)
         if data.defects_note:
             _warn_unreadable_record(data.defects_note)
