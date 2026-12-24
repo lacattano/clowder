@@ -121,6 +121,8 @@ clowder tasks [--open] [--agent A] [--repo R]
 clowder inbox [--json]
 clowder report <id> [--verbose] [--json] [--open-decision TEXT] [--decide TEXT]
 clowder owner <id> --item TEXT [--detail TEXT|--detail-file PATH] | --clear
+clowder decision add --question TEXT --option "LABEL: EFFECT" [--recommend TEXT] [--source TEXT] [--job ID|--task ID]
+clowder decision answer <id> --word TEXT [--by NAME] | list [--open] [--json]
 clowder step abandon <id> --why TEXT
 clowder step report <id> --headline TEXT [--answer-file PATH] [--by NAME] [--no-review --reason TEXT]
 clowder queue add <repo> <brief...> --agent A|--role R --why TEXT [--shape ship|scout]
@@ -317,11 +319,11 @@ If you already know the level, name it in the brief (repo, clowder or pi; `docs/
 
 ### A question is not asked until it is on the board
 
-Every decision put to the owner in chat is recorded in the same turn with `clowder owner
-<task> --item` (one line, his words) and `--detail` (what it is, the options, what each
-costs, your recommendation). The chat message names the item so he can find it. If it is not
-recorded, do not ask it. If it belongs to no open task, record it against the task it arose
-from - a closed one is fine; a question on a closed task still shows on the board.
+Every decision put to the owner in chat is recorded in the same turn as a Decision:
+`clowder decision add --question TEXT --option "LABEL: EFFECT" ...` (2 to 4 options, each
+with its one-line cost; `--recommend` and `--source` too). A question is not asked until it
+exists as a Decision record, and the chat message names it. If it belongs to no open task,
+record it against the task it arose from - a closed one is fine. `owner --item` stays for notes.
 
 ### Messages to the owner, and the record behind them
 
@@ -407,8 +409,7 @@ anything and records that it did.
 CPU side with the page file, each line labelled with the metric it came from, then what the gate
 would decide right now. Run it when the owner asks why something is waiting.
 
-The tool adds a marker line to every brief, so the worker can tell a peer job from the user
-typing:
+The tool adds a marker line to every brief, so the worker can tell a peer job from the user typing:
 
 ```
 [clowder job t-0004 | ship | myrepo | from topcat]
@@ -470,9 +471,8 @@ limit and a cost:
 Exiting Pi with ctrl+c twice does not work on this machine: the editor clears and Pi stays. The
 reset above is the working way.
 
-A send that still fails does not lose the answer. Run `clowder inbox` and read it with
-`clowder report <id>`. The answer stays in the worker's session, so the bus message is never the
-only record.
+A send that still fails does not lose the answer. Run `clowder inbox` and read it with `clowder report
+<id>`. The answer stays in the worker's session, so the bus message is never the only record.
 
 One thing for the owner's information: joining a pane puts it in the same remote-pi session he
 reaches from his phone, so his phone sees these panes too.

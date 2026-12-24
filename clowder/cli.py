@@ -51,6 +51,7 @@ from .report import INDENT, build_report, owner_line, usage_breakdown
 from .sessions import Usage, read_answer, read_model, read_usage
 from .state import (
     ABANDONED,
+    ANSWERED,
     CLOSED,
     DISPATCHED,
     FAILED,
@@ -60,6 +61,7 @@ from .state import (
     REVIEW_VERDICTS,
     SHAPES,
     STATUSES,
+    Decision,
     Job,
     Queued,
     Reservation,
@@ -320,6 +322,47 @@ def build_parser() -> argparse.ArgumentParser:
     owner.add_argument("--clear", action="store_true", help="he has answered it; remove it")
     owner.add_argument("--json", action="store_true")
     owner.set_defaults(handler=cmd_owner)
+
+    decision = sub.add_parser(
+        "decision",
+        help="record or answer a question as a Decision for the owner",
+        parents=[common],
+    )
+    decision_sub = decision.add_subparsers(dest="decision_command", required=True)
+    d_add = decision_sub.add_parser(
+        "add", help="record a question as a Decision record", parents=[common]
+    )
+    d_add.add_argument("--question", required=True, help="one line, in his words")
+    d_add.add_argument(
+        "--option",
+        action="append",
+        default=[],
+        metavar="LABEL: EFFECT",
+        help="one option and its one-line cost; give 2 to 4",
+    )
+    d_add.add_argument(
+        "--recommend", metavar="TEXT", help="the front door's recommendation, one line"
+    )
+    d_add.add_argument(
+        "--source", metavar="TEXT", help="where it came from: job, PR, task or report path"
+    )
+    d_add.add_argument("--job", metavar="ID", help="the change the question is about")
+    d_add.add_argument("--task", metavar="ID", help="the task it arose from")
+    d_add.add_argument("--by", metavar="NAME", help="who records it")
+    d_add.add_argument("--json", action="store_true")
+    d_add.set_defaults(handler=cmd_decision)
+    d_answer = decision_sub.add_parser(
+        "answer", help="record the owner's word on a Decision", parents=[common]
+    )
+    d_answer.add_argument("id")
+    d_answer.add_argument("--word", required=True, help="the owner's answer, in his words")
+    d_answer.add_argument("--by", metavar="NAME", help="who records it")
+    d_answer.add_argument("--json", action="store_true")
+    d_answer.set_defaults(handler=cmd_decision)
+    d_list = decision_sub.add_parser("list", help="list Decision records", parents=[common])
+    d_list.add_argument("--open", action="store_true", help="only unanswered decisions")
+    d_list.add_argument("--json", action="store_true")
+    d_list.set_defaults(handler=cmd_decision)
 
     step = sub.add_parser("step", help="act on one dispatched step", parents=[common])
     step_sub = step.add_subparsers(dest="step_command", required=True)
@@ -2338,6 +2381,121 @@ def cmd_owner(args: argparse.Namespace) -> int:
             f"{INDENT}the recorded decision is still open, and --clear does not answer "
             f"it. Answer it with: {PROGRAM} report {task.id} --decide TEXT"
         )
+    return 0
+
+
+def _parse_option(raw: str) -> dict[str, str]:
+    """Parse one --option "label: effect" into its two non-empty parts."""
+    text = " ".join(raw.split())
+    if ":" not in text:
+        raise UsageError('--option wants "LABEL: EFFECT", with the label and its one-line cost')
+    label, _, effect = text.partition(":")
+    label = label.strip()
+    effect = effect.strip()
+    if not label or not effect:
+        raise UsageError(
+            '--option wants a label and an effect: "LABEL: EFFECT", both non-empty'
+        )
+    return {"label": label, "effect": effect}
+
+
+def _one_line(value: str, flag: str) -> str:
+    text = value.strip()
+    if "\n" in text or "\r" in text:
+        raise UsageError(f"{flag} is one line; put the rest in --option or --source")
+    return text
+
+
+def cmd_decision(args: argparse.Namespace) -> int:
+    """Record a Decision, answer one with the owner's word, or list them."""
+    config, store = _context(args)
+    action = args.decision_command
+    if action == "add":
+        question = _one_line(args.question, "--question")
+        if not question:
+            raise UsageError("--question needs a line of text")
+        if len(question) > OWNER_ITEM_LIMIT:
+            raise UsageError(
+                f"--question is {len(question)} characters; the heading is one line of at "
+                f"most {OWNER_ITEM_LIMIT}. Put the options in --option and the background "
+                "in --source."
+            )
+        options = [_parse_option(raw) for raw in args.option or ()]
+        if not 2 <= len(options) <= 4:
+            raise UsageError(f"a Decision needs 2 to 4 --option entries; got {len(options)}")
+        if args.job:
+            store.get_job(args.job)
+        if args.task:
+            store.get(args.task)
+        recommendation = (
+            _one_line(args.recommend, "--recommend") if args.recommend else None
+        ) or None
+        source = (args.source or "").strip() or None
+        who = (args.by or config.front_door_name or "unknown").strip()
+        with store.reserved():
+            decision = Decision(
+                id=store.next_decision_id(),
+                question=question,
+                options=options,
+                recommendation=recommendation,
+                source=source,
+                job=args.job or None,
+                task=args.task or None,
+                created_by=who,
+            )
+            store.add_decision(decision)
+            store.save()
+        if args.json:
+            _emit_json(decision.to_dict())
+            return 0
+        print(f"{decision.id}: recorded as waiting on the owner - {decision.question}")
+        return 0
+    if action == "answer":
+        decision = store.get_decision(args.id)
+        word = args.word.strip()
+        if not word:
+            raise UsageError("--word needs the owner's answer")
+        if decision.answer:
+            raise StateError(
+                f"{decision.id} is already answered: {decision.answer} "
+                f"({decision.answered_at or 'date not recorded'})"
+            )
+        who = (args.by or config.front_door_name or "unknown").strip()
+        decision.answer = word
+        decision.answered_at = now_iso()
+        decision.answered_by = who
+        decision.status = ANSWERED
+        store.save()
+        if args.json:
+            _emit_json(decision.to_dict())
+            return 0
+        print(f"{decision.id}: answered - {decision.question}: {word}")
+        return 0
+    # list
+    items = store.open_decisions() if args.open else store.all_decisions()
+    if args.json:
+        _emit_json([decision.to_dict() for decision in items])
+        return 0
+    if not items:
+        print(
+            "No open Decision is waiting on the owner."
+            if args.open
+            else "No Decision has been recorded."
+        )
+        return 0
+    for decision in items:
+        print(f"{decision.id} [{decision.status}] {decision.question}")
+        for option in decision.options:
+            if isinstance(option, dict):
+                print(f"{INDENT}- {option.get('label', '')}: {option.get('effect', '')}")
+        if decision.recommendation:
+            print(f"{INDENT}recommendation: {decision.recommendation}")
+        if decision.source:
+            print(f"{INDENT}source: {decision.source}")
+        if decision.answer:
+            print(
+                f"{INDENT}answered {decision.answered_at or 'date unknown'}: {decision.answer}"
+            )
     return 0
 
 
@@ -6760,7 +6918,9 @@ def cmd_start(args: argparse.Namespace) -> int:
     # Staleness counts a defect sighting as work, but only if the record can be read.
     latest = handover_doc.latest(store, defects if defect_error is None else None)
     # One function decides what waits on him, and the board renders the same list.
-    his, not_his = owner_mod.waiting_on_owner(store.all(), store.all_jobs())
+    his, not_his = owner_mod.waiting_on_owner(
+        store.all(), store.all_jobs(), decisions=store.all_decisions()
+    )
     in_flight = store.select(open_only=True)
     queued = len(store.all_queued())
     repeated = [defect for defect in entries if defect.needs_action(_open_job_ids(store))]

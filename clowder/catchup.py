@@ -28,7 +28,7 @@ from datetime import datetime
 
 from . import owner as owner_mod
 from .defects import Defect
-from .state import Job, Queued, StateStore, Task
+from .state import Decision, Job, Queued, StateStore, Task
 from .timeutil import elapsed_seconds, human_age, now, to_epoch
 
 LANDED = "landed"
@@ -150,9 +150,11 @@ def at_risk(defects: Sequence[Defect], open_jobs: Sequence[str]) -> list[Item]:
     return sorted(items, key=lambda item: item.at, reverse=True)
 
 
-def waiting(tasks: Iterable[Task], jobs: Iterable[Job]) -> list[Item]:
+def waiting(
+    tasks: Iterable[Task], jobs: Iterable[Job], decisions: Iterable[Decision] = ()
+) -> list[Item]:
     """What waits on him, oldest first, each with the word that answers it."""
-    his, _ = owner_mod.waiting_on_owner(tasks, jobs)
+    his, _ = owner_mod.waiting_on_owner(tasks, jobs, decisions=decisions)
     items: list[Item] = []
     for entry in his:
         items.append(
@@ -210,7 +212,7 @@ def build(store: StateStore, defects: Sequence[Defect]) -> list[Item]:
     return [
         *landed(jobs),
         *at_risk(defects, open_jobs),
-        *waiting(tasks, jobs),
+        *waiting(tasks, jobs, store.all_decisions()),
         *running(tasks),
         *queued(store.all_queued()),
     ]

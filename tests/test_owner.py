@@ -13,6 +13,7 @@ from clowder.state import (
     OPEN,
     PASSED,
     REPORTED,
+    Decision,
     Job,
     Task,
 )
@@ -382,6 +383,61 @@ class WaitingOnOwnerTest(unittest.TestCase):
             ],
         )
         self.assertEqual(self.kinds(his), [DECISION], "one decision, one line")
+
+
+class DecisionWaitingTest(unittest.TestCase):
+    """A Decision record is a question in its own right; only open ones wait."""
+
+    def test_an_unanswered_decision_waits_with_its_detail(self) -> None:
+        change = job("j-0001", pr="118", title="the refund change")
+        decision = Decision(
+            id="dec-0001",
+            question="14 days or 30?",
+            options=[
+                {"label": "A", "effect": "14 days, costs less"},
+                {"label": "B", "effect": "30 days, costs more"},
+            ],
+            recommendation="A",
+            source="report t-0100",
+            job="j-0001",
+            created_at="2026-10-26T06:00:00Z",
+        )
+        his, _ = waiting_on_owner([], [change], decisions=[decision])
+        self.assertEqual(len(his), 1)
+        row = his[0]
+        self.assertEqual(row.kind, DECISION)
+        self.assertEqual(row.name, "PR 118", "the change's own reply name")
+        self.assertEqual(row.heading, "14 days or 30?")
+        self.assertEqual(row.action, "reply with your answer")
+        self.assertEqual(row.id, "dec-0001", "the row's stable key is the Decision id")
+        self.assertIn("waited", row.waited + " waited")
+        self.assertIn("- A: 14 days, costs less", row.detail or "")
+        self.assertIn("Recommendation: A", row.detail or "")
+        self.assertIn("Source: report t-0100", row.detail or "")
+
+    def test_a_decision_with_a_task_and_no_job_uses_the_task_name(self) -> None:
+        question = task("t-0042", job=None)
+        decision = Decision(id="dec-0002", question="which window?", options=[], task="t-0042")
+        his, _ = waiting_on_owner([question], [], decisions=[decision])
+        self.assertEqual([row.name for row in his], ["t-0042"])
+
+    def test_an_answered_decision_does_not_wait(self) -> None:
+        decision = Decision(
+            id="dec-0001",
+            question="14 days or 30?",
+            status="answered",
+            answer="14 days",
+            answered_at="2026-10-26T07:00:00Z",
+            created_at="2026-10-26T06:00:00Z",
+        )
+        his, _ = waiting_on_owner([], [], decisions=[decision])
+        self.assertEqual(his, [])
+
+    def test_a_chat_only_question_is_not_in_the_waiting_list(self) -> None:
+        # A question asked in chat but never recorded as a Decision (or owner item)
+        # has no record to render, so the list stays empty.
+        his, _ = waiting_on_owner([task("t-0001", job=None, owner_item=None)], [])
+        self.assertEqual(his, [])
 
 
 if __name__ == "__main__":

@@ -272,6 +272,7 @@ def build(
         tasks=tasks,
         jobs=jobs,
         queued=store.all_queued(),
+        decisions=store.all_decisions(),
         agents=agents if agents is not None else agents_from_state(store),
         state_path=str(store.path),
         generated_at=now_stamp(),

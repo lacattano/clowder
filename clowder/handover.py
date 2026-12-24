@@ -277,7 +277,9 @@ def owner_lines(store: StateStore) -> list[str]:
     board and `clowder start` cannot report different numbers. The handover prints the
     record's handle as well, because it is a document a later session reads.
     """
-    his, _ = owner_mod.waiting_on_owner(store.all(), store.all_jobs())
+    his, _ = owner_mod.waiting_on_owner(
+        store.all(), store.all_jobs(), decisions=store.all_decisions()
+    )
     return [f"{item.name} - {item.heading} - {item.action}  [{item.id}]" for item in his]
 
 
