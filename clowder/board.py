@@ -85,14 +85,29 @@ CHANGED_HEADING = "What landed since you last looked"
 DRAWN_META = "clowder-drawn"
 RECORD_META = "clowder-record"
 
-# One plain sentence about a look, used wherever the page needs to say it. A draw is
-# not a look, and no wording should make him think it is.
-LOOK_RULE = "Only opening the page counts as a look; a page that refreshes itself does not."
+# A readable line saying what a look is: recorded by the front door's catchup or board
+# --looked, not by a browser open (a file on disk cannot see one).
+LOOK_RULE = (
+    "A look is marked by the front door's catchup or `board --looked`; "
+    "opening a file on disk is not seen."
+)
 
-# An open tab follows along on its own: no server, no network. The one script filters
-# the rows and refreshes on the way back from a hidden tab; it is inline, and nothing is
-# fetched.
+# The reload is only for work in flight. An open tab re-reads the file every 15s while
+# a step runs, and on return from a hidden tab; idle, it does not spin on a huge file.
 REFRESH_SECONDS = 15
+
+# How many items the page shows at their full length before folding the rest.
+OLDER_DONE_CAP = 50
+UPCOMING_FACE = 3
+
+# The separate history file beside the default board: full older done, dropped items,
+# the front door's warnings and the model rollup live there, not in the default DOM.
+HISTORY_NAME = "board-history.html"
+
+# The detail key prefix for the card's single disclosure.
+DETAIL_ATTR = "data-detail-key"
+DETAIL_OPEN_KEY = "clowder-open-details"
+FILTER_OPEN_KEY = "clowder-filters"
 # How many landed changes the "Changed" section prints. His complaint was a wall of
 # text, and the first draw of an old record can hold months of merges; the newest few
 # are what he can act on, and the count is named so the cut is never hidden.
@@ -111,159 +126,174 @@ STALE_MINUTES = 10
 
 STYLE = """
 :root {
-  --ink: #1b1b1f; --muted: #6b6b76; --line: #e2e2e8; --bg: #fbfbfd;
-  --card: #ffffff; --accent: #2f6f4f; --warn: #8a5300; --warnbg: #fff8e8;
-  --danger: #b3261e; --todo: #2f6f4f; --doing: #8a5300; --done: #4a4a8a;
+  --ink: #1c1c20; --muted: #5f5f69; --line: #e4e4e9; --bg: #f6f6f7;
+  --card: #ffffff; --ink-soft: #f0f0f2;
+  --wait: #8a5300; --wait-bg: #fff7e8; --wait-line: #e3b56b;
+  --live: #1f6f43; --live-bg: #eef7f1;
+  --bad: #b3261e; --bad-bg: #fdeeee;
+  --focus: #2f5fd0;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: #e8e8ee; --muted: #9a9aa6; --line: #2d2d36; --bg: #131317;
-    --card: #1b1b21; --accent: #7fc39b; --warn: #e2b463; --warnbg: #2a2317;
-    --danger: #f28b82; --todo: #7fc39b; --doing: #e2b463; --done: #a6a6e0;
+    --ink: #ececf1; --muted: #a2a2ad; --line: #2e2e36; --bg: #121215;
+    --card: #1a1a1f; --ink-soft: #222228;
+    --wait: #e7b969; --wait-bg: #2a2316; --wait-line: #7a5a24;
+    --live: #7fc39b; --live-bg: #17261e;
+    --bad: #f28b82; --bad-bg: #2c1918;
+    --focus: #8fb0ff;
   }
 }
 * { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
 body {
-  margin: 0; padding: 2rem 1.25rem 4rem; background: var(--bg); color: var(--ink);
-  font: 15px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
+  margin: 0; padding: 1.5rem 1.25rem 4rem; background: var(--bg); color: var(--ink);
+  font: 15px/1.55 "Segoe UI", system-ui, -apple-system, sans-serif;
 }
-main { max-width: 1100px; margin: 0 auto; }
-h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+main { max-width: 1080px; margin: 0 auto; }
+h1 { font-size: 1.25rem; font-weight: 700; letter-spacing: -.01em; margin: 0; }
 h2 {
-  font-size: 1rem; margin: 0 0 .6rem; text-transform: uppercase;
-  letter-spacing: .06em; color: var(--muted);
+  font-size: .8rem; font-weight: 650; margin: 0 0 .75rem; text-transform: uppercase;
+  letter-spacing: .08em; color: var(--muted);
 }
-.meta { color: var(--muted); margin: 0 0 1.5rem; font-size: .85rem; }
-.moved { color: var(--warn); font-weight: 600; }
-code, .id { font-family: Consolas, "Cascadia Mono", monospace; font-size: .87em; }
+a { color: inherit; }
+a:focus-visible, summary:focus-visible, select:focus-visible, input:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 2px;
+}
+code, .id { font-family: Consolas, "Cascadia Mono", monospace; font-size: .82em; }
+.asof {
+  display: flex; flex-wrap: wrap; gap: .35rem 1.25rem; margin: 0 0 .35rem; padding: 0;
+  list-style: none; font-size: .78rem; color: var(--muted);
+}
+.asof b { font-weight: 600; color: var(--ink); }
+.asof .missing { color: var(--muted); font-style: italic; }
+#changed h2 { color: var(--live); }
+.meta { color: var(--muted); margin: 0 0 .35rem; font-size: .78rem; }
+.meta:last-of-type { margin-bottom: 1rem; }
+.moved { color: var(--wait); font-weight: 600; }
+#updated.stale { color: var(--wait); }
+.why { display: block; color: var(--muted); font-size: .82rem; }
+.statusline { margin: 0 0 1rem; font-size: .82rem; color: var(--muted); }
+.statusline .bad { color: var(--bad); }
 section {
   background: var(--card); border: 1px solid var(--line); border-radius: 10px;
-  padding: 1rem 1.1rem; margin: 0 0 1rem;
+  padding: 1.1rem 1.15rem; margin: 0 0 1rem;
 }
-section.needs { background: var(--warnbg); border-color: var(--warn); }
-.count { color: var(--muted); font-weight: 400; }
+section.needs { background: var(--wait-bg); border-color: var(--wait-line); }
+section.needs h2 { color: var(--wait); }
+.count { color: var(--muted); font-weight: 500; margin-left: .25rem; }
 table { width: 100%; border-collapse: collapse; }
 th, td {
-  text-align: left; padding: .4rem .5rem; border-bottom: 1px solid var(--line);
+  text-align: left; padding: .45rem .5rem; border-bottom: 1px solid var(--line);
   vertical-align: top;
 }
 th {
-  color: var(--muted); font-weight: 600; font-size: .78rem; text-transform: uppercase;
-  letter-spacing: .04em;
+  color: var(--muted); font-weight: 600; font-size: .72rem; text-transform: uppercase;
+  letter-spacing: .06em;
 }
 tbody tr:last-child td { border-bottom: 0; }
 .pill {
-  display: inline-block; padding: .05rem .45rem; border-radius: 999px;
-  border: 1px solid var(--line); font-size: .75rem; color: var(--muted); white-space: nowrap;
+  display: inline-block; font-size: .78rem; color: var(--muted); white-space: nowrap;
 }
-.pill.open { color: var(--accent); border-color: var(--accent); }
-.pill.bad { color: var(--warn); border-color: var(--warn); }
+.pill.state { font-weight: 600; color: var(--ink); }
+.pill.bad { color: var(--bad); }
+.pill.sev-blocker { color: var(--bad); font-weight: 600; }
+.pill.sev-high { color: var(--wait); font-weight: 600; }
+.pill.sev-normal, .pill.sev-low, .pill.phase-pre-launch, .pill.phase-post-launch {
+  color: var(--muted);
+}
 .nothing { color: var(--muted); margin: 0; }
-.why { display: block; color: var(--muted); font-size: .85rem; }
-/* The heading of a question, then the body under it. The item is one line by rule,
-   so it wraps as a heading; the detail keeps its own line breaks and is never cut. */
 .owner-title { font-weight: 600; overflow-wrap: anywhere; }
 .owner-name { font-weight: 600; white-space: nowrap; }
 .owner-detail {
   white-space: pre-wrap; overflow-wrap: anywhere; margin: .35rem 0 0;
-  color: var(--ink); font-size: .92rem;
+  color: var(--ink); font-size: .9rem;
 }
-/* The exact words that answer it, and how long a question has waited. */
 .type {
-  display: inline-block; margin-left: .35rem; padding: .05rem .45rem;
-  border: 1px solid var(--accent); border-radius: 999px; color: var(--accent);
-  font-size: .78rem; font-family: Consolas, "Cascadia Mono", monospace;
+  display: inline-block; margin-left: .35rem; color: var(--wait); font-weight: 600;
+  font-size: .8rem;
 }
-.age { color: var(--muted); font-size: .85rem; margin-left: .4rem; }
+.age { color: var(--muted); font-size: .78rem; margin-left: .35rem; }
 ul { margin: 0; padding-left: 1.1rem; }
-li { margin: .25rem 0; }
-footer { color: var(--muted); font-size: .8rem; margin-top: 1.5rem; }
-/* A page that has not been rewritten for a while: a warning colour and the reason. */
-#updated.stale { color: var(--warn); font-weight: 600; }
-#updated.stale .why { color: var(--warn); font-weight: 400; }
-/* One toggle for everything older than the last day. */
+li { margin: .3rem 0; }
+footer { color: var(--muted); font-size: .76rem; margin-top: 1.5rem; overflow-wrap: anywhere; }
+details > summary { cursor: pointer; }
 details.history { margin: 0 0 1rem; }
 details.history > summary {
-  cursor: pointer; color: var(--muted); padding: .5rem .8rem; margin: 0 0 1rem;
+  cursor: pointer; color: var(--muted); padding: .55rem .85rem; margin: 0 0 1rem;
   border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+  font-size: .85rem;
 }
 details.history[open] > summary { margin-bottom: 1rem; }
-section.needs li { margin: .4rem 0; }
-.controls { display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: center; }
-.controls label { display: flex; gap: .3rem; align-items: baseline; font-size: .8rem; }
+section.needs li { margin: .45rem 0; }
+.controls { display: flex; flex-wrap: wrap; gap: .65rem 1rem; align-items: center; }
+.controls label { display: flex; gap: .3rem; align-items: baseline; font-size: .78rem; }
 .controls label span { color: var(--muted); }
 .controls select, .controls input {
-  font: inherit; font-size: .85rem; padding: .15rem .3rem;
+  font: inherit; font-size: .8rem; padding: .2rem .35rem;
   border: 1px solid var(--line); border-radius: 6px;
   background: var(--bg); color: var(--ink);
 }
 .empty { color: var(--muted); margin: .6rem 0 0; }
-details.more { margin: 0; }
-details.more summary { cursor: pointer; color: var(--muted); }
-details.more[open] summary { color: var(--ink); }
+details.more { margin: .3rem 0 0; }
+details.more > summary { color: var(--muted); font-size: .82rem; }
+details.more[open] > summary { color: var(--ink); }
 details.more .full { margin-top: .25rem; }
-/* The three columns, the same filterable cards the rest of the page uses. */
-.kanban {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem;
-  margin: 0 0 1rem; align-items: start;
-}
-.column { margin: 0; }
-.column.todo h2 { color: var(--todo); }
-.column.doing h2 { color: var(--doing); }
-.column.done summary .colhead { color: var(--done); }
+.kanban { display: block; }
+.column { margin: 0 0 1rem; }
 .colhead {
-  font-size: 1rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: .06em; color: var(--muted);
+  font-size: .8rem; font-weight: 650; text-transform: uppercase; letter-spacing: .08em;
+  color: var(--muted);
 }
-.column.done details > summary { list-style: none; cursor: pointer; }
-.column.done details > summary::-webkit-details-marker { display: none; }
-.column.done details > summary::marker { content: ""; }
 .cards { border-collapse: separate; border-spacing: 0; }
 .cards td.card-cell { padding: 0; border: 0; }
 .card {
-  border: 1px solid var(--line); border-radius: 8px; padding: .5rem .6rem;
-  margin: 0 0 .5rem; background: var(--card);
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  padding: .7rem .85rem; margin: 0 0 .55rem;
 }
-.card-pills { display: flex; flex-wrap: wrap; gap: .25rem; margin-bottom: .3rem; }
-.card-title { font-weight: 600; }
+.card-face {
+  display: flex; flex-wrap: wrap; gap: .25rem .6rem; align-items: baseline;
+  justify-content: space-between;
+}
+.card-title { font-weight: 650; font-size: 1rem; line-height: 1.35; overflow-wrap: anywhere; }
 .card-line {
-  display: flex; flex-wrap: wrap; gap: .4rem; align-items: baseline; margin-top: .2rem;
+  display: flex; flex-wrap: wrap; gap: .35rem; align-items: baseline; margin-top: .1rem;
 }
-.card .why { margin-top: .25rem; }
-.pill.sev-blocker { color: var(--danger); border-color: var(--danger); }
-.pill.sev-high { color: var(--warn); border-color: var(--warn); }
-.pill.sev-normal { color: var(--muted); }
-.pill.sev-low { color: var(--muted); opacity: .7; }
-.pill.phase-pre-launch { color: var(--accent); border-color: var(--accent); }
-.pill.phase-post-launch { color: var(--muted); }
+.card-one { margin: .3rem 0 0; color: var(--ink); font-size: .92rem; overflow-wrap: anywhere; }
+.card-detail { margin-top: .45rem; }
+.card-detail > summary { color: var(--muted); font-size: .8rem; }
+.card-detail-body { margin-top: .45rem; }
+.card-meta { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .35rem; }
+.summary { color: var(--muted); font-size: .85rem; margin: 0 0 .5rem; }
+.done-row {
+  display: flex; flex-wrap: wrap; gap: .35rem .6rem; align-items: baseline;
+  padding: .45rem .1rem; border-bottom: 1px solid var(--line);
+}
+tr:last-child .done-row { border-bottom: 0; }
+.done-title { font-weight: 600; overflow-wrap: anywhere; }
 .dep-line { margin: 0; }
-.column h2 .colhead { color: inherit; }
-.card .effect { color: var(--muted); font-size: .88rem; margin: .15rem 0; }
 .card-brief, .timeline, .questions { margin-top: .45rem; }
-.brief-question, .step-question { margin: .15rem 0; }
-.brief-meta, .step-meta, .q-refs { color: var(--muted); font-size: .8rem; }
+.brief-question, .step-question { margin: .2rem 0; overflow-wrap: anywhere; }
+.brief-meta, .step-meta, .q-refs { color: var(--muted); font-size: .78rem; }
 .timeline { list-style: none; padding: 0; margin: .5rem 0 0; }
-.timeline-step { border-top: 1px solid var(--line); padding: .35rem 0; }
+.timeline-step { border-top: 1px solid var(--line); padding: .4rem 0; }
 .step-head { display: flex; flex-wrap: wrap; gap: .35rem; align-items: baseline; }
 .step-answer {
-  margin-top: .25rem; padding: .25rem .4rem; background: var(--bg); border-radius: 6px;
+  margin-top: .3rem; padding: .4rem .5rem; background: var(--ink-soft); border-radius: 6px;
 }
 .step-answer .label, .questions-head {
-  font-weight: 600; font-size: .85rem; color: var(--muted);
-  text-transform: uppercase; letter-spacing: .04em;
+  font-weight: 650; font-size: .72rem; color: var(--muted); text-transform: uppercase;
+  letter-spacing: .06em;
 }
 .answer-text { margin-top: .15rem; overflow-wrap: anywhere; }
-.questions { border-top: 1px solid var(--warn); padding-top: .4rem; }
+.questions { border-top: 1px solid var(--wait-line); padding-top: .45rem; }
 .question {
-  margin: .35rem 0; padding: .3rem .4rem; border: 1px solid var(--line);
-  border-radius: 6px;
+  margin: .4rem 0; padding: .45rem .5rem; border: 1px solid var(--line); border-radius: 6px;
 }
-.question.answered { border-color: var(--line); opacity: .9; }
+.question.answered { background: var(--ink-soft); }
 .q-line { overflow-wrap: anywhere; }
-.q-answer { margin-top: .15rem; font-weight: 600; }
-.q-source, .card-brief-full { margin-top: .2rem; }
+.q-answer { margin-top: .2rem; font-weight: 600; }
+.q-source, .card-brief-full { margin-top: .25rem; }
 .older-done > summary { cursor: pointer; color: var(--muted); }
-details.history > summary { cursor: pointer; }
 """
 
 # The attribute an owner row is keyed by, and the sessionStorage key its open state is
@@ -279,10 +309,10 @@ OWNER_OPEN_KEY = "clowder-open-owner-rows"
 # stored anywhere.
 FILTER_SCRIPT = """
 (function () {
-  // The page is one file on disk, rewritten by every state change, so a tab keeps up by
-  // re-reading the file. The reload is the meta refresh in the head; this keeps the
-  // place he was reading, because a page that jumps to the top every 15 seconds is a
-  // page he stops opening.
+  // The page is one file on disk, rewritten by a state change; no server, no network.
+  // A tab reloads only while a step is running (the meta refresh in the head), or when
+  // it comes back from a hidden tab. This keeps the place he was reading, his filters,
+  // and every opened detail (owner rows and ordinary disclosures) across that reload.
   var place = 'clowder-scroll';
   try {
     var saved = window.sessionStorage.getItem(place);
@@ -319,9 +349,67 @@ FILTER_SCRIPT = """
     });
   }
 
-  // A page older than a few minutes says so, and says why: the record has not changed
-  // since it was written. A page that is stale in silence is the thing he complained
-  // about, so this line is never allowed to look fresh while it is not.
+  // Every other disclosure also keeps its open state: a card's details, a brief,
+  // a timeline answer. A detail with no explicit key gets one from the record it sits
+  // in (card, question, step or section), its summary, and its ordinal under that same
+  // label - never its absolute place on the page.
+  var detailsPlace = 'clowder-open-details';
+  var openDetails = {};
+  try {
+    var kept = JSON.parse(window.sessionStorage.getItem(detailsPlace) || '[]');
+    for (var k = 0; k < kept.length; k++) { openDetails[kept[k]] = true; }
+  } catch (err) { openDetails = {}; }
+  function rememberDetails() {
+    try {
+      window.sessionStorage.setItem(detailsPlace, JSON.stringify(Object.keys(openDetails)));
+    } catch (err) {}
+  }
+  function summaryText(el) {
+    for (var s = 0; s < el.children.length; s++) {
+      if (el.children[s].tagName === 'SUMMARY') { return el.children[s].textContent.trim(); }
+    }
+    return '';
+  }
+  function identityOf(el) {
+    var p = el;
+    while (p && p !== document.body) {
+      if (p.getAttribute) {
+        var own = p.getAttribute('data-card') || p.getAttribute('data-question') ||
+          p.getAttribute('data-step');
+        if (own) { return own; }
+      }
+      if (p.id) { return p.id; }
+      p = p.parentElement;
+    }
+    return 'page';
+  }
+  function detailKey(el) {
+    var own = el.getAttribute('data-detail-key');
+    if (own) { return own; }
+    return identityOf(el) + ':' + summaryText(el);
+  }
+  var allDetails = document.querySelectorAll('details');
+  var seenDetail = {};
+  for (var d = 0; d < allDetails.length; d++) {
+    var detail = allDetails[d];
+    var key = detailKey(detail);
+    if (!detail.hasAttribute('data-detail-key')) {
+      var n = seenDetail[key] || 0;
+      seenDetail[key] = n + 1;
+      if (n > 0) { key = key + '#' + n; }
+      detail.setAttribute('data-detail-key', key);
+    }
+    if (openDetails[key]) { detail.open = true; }
+    detail.addEventListener('toggle', function () {
+      var one = this.getAttribute('data-detail-key');
+      if (this.open) { openDetails[one] = true; } else { delete openDetails[one]; }
+      rememberDetails();
+    });
+  }
+
+  // A page older than a few minutes says so, and says what each source was: the record
+  // has not changed, and the live roster and GitHub are only as fresh as the read times
+  // printed above. It never claims the whole page matches the newest record.
   var updated = document.getElementById('updated');
   if (updated) {
     var drawn = Date.parse(updated.getAttribute('data-drawn'));
@@ -337,18 +425,52 @@ FILTER_SCRIPT = """
         updated.classList.add('stale');
         var why = document.createElement('span');
         why.className = 'why';
-        why.textContent = 'Nothing has been recorded since it was written, so this page ' +
-          'is as current as the record. Reload it with the link above if you expected work.';
+        why.textContent = 'No state record has changed in ' + minutes +
+          ' minutes. The live roster and GitHub are only as fresh as their read times ' +
+          'above; reload if you expected work.';
         updated.appendChild(why);
       }
     }
   }
+
+  // A tab that was hidden refreshes when it comes back: that is when an old copy
+  // would be read. While a step runs the meta refresh already does it every 15s.
+  var wasHidden = false;
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { wasHidden = true; }
+    else if (wasHidden) { wasHidden = false; window.location.reload(); }
+  });
 
   var bar = document.querySelector('[data-filters]');
   if (!bar) { return; }
   var bodies = document.querySelectorAll('tbody[data-rows]');
   var controls = bar.querySelectorAll('[data-filter]');
   var sort = bar.querySelector('[data-sort]');
+  var filtersPlace = 'clowder-filters';
+
+  // A filter he set is his, not the timer's: keep it across the reload too.
+  try {
+    var keptFilters = JSON.parse(window.sessionStorage.getItem(filtersPlace) || '{}');
+    for (var fc = 0; fc < controls.length; fc++) {
+      var name = controls[fc].getAttribute('data-filter');
+      if (Object.prototype.hasOwnProperty.call(keptFilters, name)) {
+        controls[fc].value = keptFilters[name];
+      }
+    }
+    if (sort && Object.prototype.hasOwnProperty.call(keptFilters, 'sort')) {
+      sort.value = keptFilters['sort'];
+    }
+  } catch (err) { /* private mode */ }
+  function saveFilters() {
+    try {
+      var values = {};
+      for (var fi = 0; fi < controls.length; fi++) {
+        values[controls[fi].getAttribute('data-filter')] = controls[fi].value || '';
+      }
+      if (sort) { values['sort'] = sort.value || ''; }
+      window.sessionStorage.setItem(filtersPlace, JSON.stringify(values));
+    } catch (err) {}
+  }
 
   function cell(row, name) {
     return (row.getAttribute('data-' + name) || '').toLowerCase();
@@ -416,6 +538,10 @@ FILTER_SCRIPT = """
 
   for (var c = 0; c < controls.length; c++) { controls[c].addEventListener('change', apply); }
   if (sort) { sort.addEventListener('change', apply); }
+  for (var cc = 0; cc < controls.length; cc++) {
+    controls[cc].addEventListener('change', saveFilters);
+  }
+  if (sort) { sort.addEventListener('change', saveFilters); }
   apply();
 })();
 """
@@ -607,6 +733,10 @@ class BoardData:
     last_change: str | None = None
     last_change_at: str | None = None
     live_ok: bool = True
+    # When the live roster was read, as an ISO stamp; None means it was not checked.
+    roster_read_at: str | None = None
+    # When GitHub dependency PRs were read, as an ISO stamp; None means not checked.
+    github_read_at: str | None = None
     note: str | None = None
     # The front door's own name, for text that means it and not the owner.
     front_door_name: str | None = None
@@ -1509,6 +1639,7 @@ def _card(
     state: str,
     reason: str,
     *,
+    age: str = "",
     repo: str = "",
     kind: str = "",
     labels: Sequence[str] | None = None,
@@ -1518,27 +1649,46 @@ def _card(
     card_key: str = "",
     ident_href: str | None = None,
 ) -> str:
-    """One card: badges, the title in his words, the one number, the state, body."""
+    """One card: title, state, one line and age on the face; the rest behind a click.
+
+    The face carries only what he scans: the change in his words, the state word, one
+    line (the effect or the reason), and the age. The id, kind, labels, brief,
+    timeline and questions live in the card's one disclosure, keyed by the record so an
+    opened card stays open across a reload.
+    """
     pills: list[str] = []
     if repo:
         pills.append(f"<span class='pill'>{_e(repo)}</span>")
     if kind:
         pills.append(f"<span class='pill'>{_e(kind)}</span>")
-    pills.append(_label_pills(labels))
-    reason_html = f"<span class='why'>{_e(reason)}</span>" if reason else ""
+    label_html = _label_pills(labels)
+    if label_html:
+        pills.append(label_html)
+    meta = f"<div class='card-meta'>{' '.join(pills)}</div>" if pills else ""
+    reason_html = f"<p class='card-one'>{_e(reason)}</p>" if reason else ""
     ident_html = f"<a href='{_e(ident_href)}'>{_e(ident)}</a>" if ident_href else _e(ident)
+    age_html = f"<span class='age'>{_e(age)}</span>" if age else ""
     attrs = ""
     if anchor_id:
         attrs += f" id='{_e(anchor_id)}'"
     if card_key:
         attrs += f" data-card='{_e(card_key)}'"
+    key = card_key or anchor_id or ident
+    inner = ""
+    if meta or details or body:
+        inner = (
+            f"<details class='card-detail more' {DETAIL_ATTR}='{_e(key)}:detail'>"
+            "<summary>details</summary>"
+            f"<div class='card-detail-body'>{meta}{details}{body}</div>"
+            "</details>"
+        )
     return (
         f"<div class='card'{attrs}>"
-        f"<div class='card-pills'>{''.join(pills)}</div>"
-        f"<div class='card-title'>{_e(title)}</div>"
+        f"<div class='card-face'><span class='card-title'>{_e(title)}</span>"
+        f"<span class='pill state'>{_e(state)}</span></div>"
         f"<div class='card-line'><span class='id'>{ident_html}</span>"
-        f"<span class='pill'>{_e(state)}</span></div>"
-        f"{reason_html}{body}{details}"
+        f"{age_html}</div>"
+        f"{reason_html}{inner}"
         "</div>"
     )
 
@@ -1840,6 +1990,7 @@ def _queued_card(item: Queued) -> tuple[str, dict[str, str]]:
         item.id,
         "queued",
         f"why: {item.why}",
+        age=human_age(item.age_seconds),
         repo=item.repo,
         kind=item.shape,
         labels=item.labels,
@@ -1873,8 +2024,6 @@ def _job_card(
         reason = ""
     effect = (job.effect or "").strip()
     parts: list[str] = []
-    if effect:
-        parts.append(f"<div class='effect'>{_e(effect)}</div>")
     brief = _job_brief_html(linked)
     if brief:
         parts.append(brief)
@@ -1889,7 +2038,8 @@ def _job_card(
         _clip(job.name_in_words, 160),
         owner_mod.change_name(job),
         state,
-        reason,
+        effect or reason,
+        age=human_age(job.age_seconds),
         repo=job.repo,
         kind=shape,
         labels=job.labels,
@@ -1921,6 +2071,7 @@ def _step_card(
         task.id,
         state,
         reason,
+        age=human_age(task.age_seconds),
         repo=task.repo,
         kind=task.shape,
         body="".join(parts),
@@ -1940,14 +2091,36 @@ def _column(
     ident: str = "",
     note: str = "",
     extra_html: str = "",
+    before: str = "",
+    table_html: str | None = None,
 ) -> str:
     anchor = f" id='{_e(ident)}'" if ident else ""
     note_html = f"<p class='why'>{_e(note)}</p>" if note else ""
+    table = _card_table(table_id, rows) if table_html is None else table_html
     return (
         f"<section{anchor} class='column {css}'>"
         f"<h2><span class='colhead'>{_e(heading)}</span> "
         f"<span class='count'>{count}</span></h2>"
-        f"{note_html}{_card_table(table_id, rows)}{extra_html}</section>"
+        f"{before}{note_html}{table}{extra_html}</section>"
+    )
+
+
+def _done_row(
+    title: str,
+    ident: str,
+    state: str,
+    age: str,
+    href: str | None = None,
+) -> str:
+    """One compact finished row: title, its own name, state word, age."""
+    ident_html = f"<a href='{_e(href)}'>{_e(ident)}</a>" if href else _e(ident)
+    return (
+        "<div class='done-row'>"
+        f"<span class='done-title'>{_e(title)}</span>"
+        f"<span class='id'>{ident_html}</span>"
+        f"<span class='pill state'>{_e(state)}</span>"
+        f"<span class='age'>{_e(age)}</span>"
+        "</div>"
     )
 
 
@@ -2031,27 +2204,74 @@ def _kanban_parts(
             continue
         linked = ctx.tasks_by_job.get(job.id, [])
         when = _finished_job_when(job, linked)
-        card = _job_card(data, job, _state_of(data, job), shapes.get(job.id, ""), ctx)
+        state = _state_of(data, job)
+        age = human_age(_time_since(when)) if when is not None else "unknown when"
+        row = _done_row(
+            _clip(job.name_in_words, 140),
+            owner_mod.change_name(job),
+            state,
+            age,
+            _pr_href(data, job),
+        )
         recent = when is not None and moment - when <= RECENT_HOURS * 3600
         key = _card_key("job", job.id)
-        done_keyed.append((when or -1.0, key, recent, card[0], card[1]))
+        done_keyed.append(
+            (
+                when or -1.0,
+                key,
+                recent,
+                row,
+                _job_fields(job, state, shape=shapes.get(job.id, "")),
+            )
+        )
     for task in data.tasks:
         if task.is_open:
             continue
         if task.job and task.job in ctx.jobs_by_id:
             continue
         when = _finished_when(task)
-        card = _step_card(data, task, _step_state_in_words(task), ctx)
+        state = _step_state_in_words(task)
+        age = human_age(_time_since(when)) if when is not None else "unknown when"
+        row = _done_row(_clip(task.question or task.branch or "", 140), task.id, state, age)
         recent = when is not None and moment - when <= RECENT_HOURS * 3600
         key = _card_key("task", task.id)
-        done_keyed.append((when or -1.0, key, recent, card[0], card[1]))
+        done_keyed.append((when or -1.0, key, recent, row, _task_fields(task, ctx.jobs_by_id)))
     done_keyed.sort(key=lambda row: (row[0], row[1]), reverse=True)
-    done = [(card, fields) for _, _, recent, card, fields in done_keyed if recent]
-    older_done = [(card, fields) for _, _, recent, card, fields in done_keyed if not recent]
+    done = [(row, fields) for _, _, recent, row, fields in done_keyed if recent]
+    older_done = [(row, fields) for _, _, recent, row, fields in done_keyed if not recent]
     abandoned = sum(1 for _, fields in done if fields["state"] == "abandoned, no answer came")
     abandoned_html = (
         f"<p class='why'>{abandoned} abandoned without an answer</p>" if abandoned else ""
     )
+
+    # Upcoming is a summary plus the oldest few one-liners; the rest stay on the page
+    # behind a click, so a filter still reaches every queued item.
+    face_upcoming = upcoming[:UPCOMING_FACE]
+    rest_upcoming = upcoming[UPCOMING_FACE:]
+    upcoming_table = _card_table("rows-todo", face_upcoming)
+    if rest_upcoming:
+        upcoming_table += (
+            f"<details class='more' {DETAIL_ATTR}='upcoming:rest'>"
+            f"<summary>Show all {len(upcoming)} upcoming</summary>"
+            f"{_card_table('rows-todo-rest', rest_upcoming)}</details>"
+        )
+    oldest = 0.0
+    for item in data.queued:
+        oldest = max(oldest, item.age_seconds)
+    for job in data.jobs:
+        if job.is_open and not _job_is_done(job) and not ctx.tasks_by_job.get(job.id):
+            oldest = max(oldest, job.age_seconds)
+    if upcoming:
+        summary = (
+            f"{len(upcoming)} queued; oldest waited {human_age(oldest)}. "
+            f"The oldest {min(UPCOMING_FACE, len(upcoming))} are shown."
+        )
+        if not rest_upcoming:
+            summary = f"{len(upcoming)} queued; oldest waited {human_age(oldest)}."
+    else:
+        summary = "Nothing is queued."
+    summary_html = f"<p class='summary'>{_e(summary)}</p>"
+
     kanban = (
         "<div class='kanban'>"
         + _column(
@@ -2061,6 +2281,8 @@ def _kanban_parts(
             "rows-todo",
             upcoming,
             ident="upcoming",
+            before=summary_html,
+            table_html=upcoming_table,
         )
         + _column(
             "doing",
@@ -2078,8 +2300,8 @@ def _kanban_parts(
             done,
             ident="done",
             note=(
-                "Done shows only work finished in the last 24 hours; older done is "
-                "under All records."
+                "Done shows only work finished in the last 24 hours, as compact rows; "
+                "older done is under All records."
             ),
             extra_html=abandoned_html,
         )
@@ -2152,18 +2374,90 @@ def _drawn_line(data: BoardData, previous_draw: str | None, previous_record: str
     return " ".join(parts)
 
 
+def _asof_strip(data: BoardData) -> str:
+    """One honest line per source: when each part was actually read.
+
+    A source that was not read says so ("not checked"); silence must never read as
+    current. The record is the newest record moment, the page is this draw, the roster
+    is the live read time and GitHub is its own read time.
+    """
+
+    def item(label: str, value: str | None, missing: str) -> str:
+        if value:
+            return f"<li>{_e(label)} <b>{_e(value)}</b></li>"
+        return f"<li>{_e(label)} <span class='missing'>{_e(missing)}</span></li>"
+
+    record = (
+        _display_stamp(data.last_change_at or data.last_change)
+        if (data.last_change_at or data.last_change)
+        else None
+    )
+    page = _display_stamp(data.drawn_at) if data.drawn_at else (data.generated_at or None)
+    roster = _display_stamp(data.roster_read_at) if data.roster_read_at else None
+    github = _display_stamp(data.github_read_at) if data.github_read_at else None
+    return (
+        "<ul class='asof' id='asof'>"
+        + item("record changed", record, "no change yet")
+        + item("page drawn", page, "not drawn")
+        + item("live roster", roster, "not checked")
+        + item("GitHub", github, "not checked")
+        + "</ul>"
+    )
+
+
+def _history_anchor(data: BoardData) -> str:
+    return f"<a href='{_e(HISTORY_NAME)}'>History and audit trail</a>"
+
+
+def _dropped_html(data: BoardData) -> tuple[int, str]:
+    dropped = dropped_items(data)
+    dropped_rows = [
+        [
+            _id(str(record.get("item") or "-")),
+            _e(str(record.get("repo") or "-")),
+            _e(str(record.get("by") or "unknown")),
+            _e(human_age(_drop_when(record))) if record.get("at") else "unknown",
+            _more(str(record.get("question") or record.get("brief") or ""), 120),
+            _more(str(record.get("reason") or record.get("why") or ""), 160),
+        ]
+        for record in dropped
+    ]
+    dropped_html = (
+        _table(["item", "repo", "by", "when", "question", "why"], dropped_rows)
+        if dropped_rows
+        else _nothing("No queue item has been dropped.")
+    )
+    return len(dropped_rows), dropped_html
+
+
+def _models_html(data: BoardData) -> tuple[int, str]:
+    rollup = model_rollup(data)
+    models_html = (
+        _table(
+            ["model", "passed first time", "sent back"],
+            [[_e(model), _e(str(passed)), _e(str(back))] for model, passed, back in rollup],
+        )
+        + "<p class='why'>A change is counted under the model recorded on the step that "
+        "finished it. &quot;Sent back&quot; is the verifier running the review twice on one "
+        "change. A change still waiting for your pass is in neither column, and nothing here "
+        "gates anything.</p>"
+        if rollup
+        else _nothing("No step has recorded the model it ran on yet.")
+    )
+    return len(rollup), models_html
+
+
 def render_board(
     data: BoardData, *, previous_draw: str | None = None, previous_record: str | None = None
 ) -> str:
     """The whole page, as one self-contained file, in the order he reads it.
 
-    The first screen is the catch-up band and the three-column Kanban: what waits on
-    him, the compact dependency line, what is running, what landed since he last
-    looked, then Upcoming, In Progress and Done cards. Each card carries the brief,
-    the step timeline with its research and ship answers, the state and its questions
-    with references. Everything else - filters, older done, full changed history,
-    front-door warnings, agents and spaces, answers, dropped queue items and the model
-    rollup - is behind one All records toggle.
+    The first screen is the catch-up band and the compact active work: what waits on
+    him, the as-of strip, what is running, what landed since he last looked, then
+    Upcoming (summary and oldest rows), In Progress and compact Done rows. All records
+    holds the filters, the capped older done, full changed history, agents and answers.
+    The audit-like history (front-door warnings, dropped queue items, model rollup and
+    the full older list) is a separate file written beside this one.
     """
     his = _owner_waiting(data)
     for_you = waiting_on_you(data)
@@ -2172,10 +2466,35 @@ def render_board(
     changed = changed_for_owner(data, since=since)
     dependency_count, dependency_html = dependency_pull_requests(data)
     kanban_html, older_done_rows = _kanban_parts(data, his)
-    worker = waiting_for_worker(data)
+    open_work = any(task.is_open for task in data.tasks)
 
-    # What waits on him. He acts on this and nothing else, so it is first, it is warm,
-    # and when it is empty it says so in one line.
+    dep_zero = (
+        data.dependency_prs is not None
+        and not data.dependency_prs.error
+        and not data.dependency_prs.pull_requests
+    )
+    if dep_zero:
+        dep_line = (
+            "<p class='statusline' id='dependency-line'>Dependency pull requests: none open."
+        )
+        if data.dependency_prs is not None and data.dependency_prs.note:
+            dep_line += f" {_e(data.dependency_prs.note)}"
+        dep_line += (
+            f" GitHub read {_e(_display_stamp(data.github_read_at))}.</p>"
+            if data.github_read_at
+            else " GitHub not checked.</p>"
+        )
+        dep_section = ""
+    else:
+        dep_line = ""
+        dep_section = _section(
+            "Dependency pull requests",
+            dependency_count,
+            dependency_html,
+            css="dependencies compact",
+            ident="dependencies",
+        )
+
     needs_html = (
         "<ul>" + "".join(f"<li>{line}</li>" for line in for_you) + "</ul>"
         if for_you
@@ -2185,8 +2504,6 @@ def render_board(
         )
     )
 
-    # What is running. Without a live read this is open steps, and a step that has
-    # recorded nothing for an hour says "unknown", never "working".
     running_html = (
         "<ul>" + "".join(f"<li>{line}</li>" for line in running) + "</ul>"
         if running
@@ -2208,7 +2525,6 @@ def render_board(
     if data.capacity:
         running_html += f"<p class='why'>{_e(data.capacity)}</p>"
 
-    # What landed since his last look, from the catch-up module's landed items.
     looked = _display_stamp(data.last_looked) if data.last_looked else None
     if data.last_looked and not changed:
         freshness = f"Nothing has landed since you last looked at {looked}."
@@ -2230,18 +2546,22 @@ def render_board(
             f"<p class='why'>Showing the newest {CHANGED_CAP} of {len(changed)}.</p>"
         )
 
-    # Older done is kept, but folded inside All records, never crowding Done.
+    older_shown = older_done_rows[:OLDER_DONE_CAP]
     older_inner = (
-        _card_table("rows-older-done", older_done_rows)
-        if older_done_rows
+        _card_table("rows-older-done", older_shown)
+        if older_shown
         else _nothing("Nothing finished before the last 24 hours.")
     )
+    if len(older_done_rows) > OLDER_DONE_CAP:
+        older_inner += (
+            f"<p class='why'>Showing the newest {OLDER_DONE_CAP} of {len(older_done_rows)}. "
+            f"The full list is in <a href='{_e(HISTORY_NAME)}'>{_e(HISTORY_NAME)}</a>.</p>"
+        )
     older_html = (
-        f"<details class='older-done'><summary>Older done "
+        f"<details class='older-done' {DETAIL_ATTR}='older-done'><summary>Older done "
         f"({len(older_done_rows)})</summary>{older_inner}</details>"
     )
 
-    # Full changed history: every landed change, not only the ones since his look.
     landed = catchup_mod.landed(data.jobs)
     full_changed_html = (
         "<ul>"
@@ -2252,12 +2572,6 @@ def render_board(
         + "</ul>"
         if landed
         else _nothing("No change has landed yet.")
-    )
-
-    warnings_html = (
-        "<ul>" + "".join(f"<li>{line}</li>" for line in worker) + "</ul>"
-        if worker
-        else _nothing(f"Nothing is waiting for {front_door_label(data)}.")
     )
 
     agent_rows = [
@@ -2301,38 +2615,6 @@ def render_board(
         else _nothing("Nothing has been answered yet.")
     )
 
-    dropped = dropped_items(data)
-    dropped_rows = [
-        [
-            _id(str(record.get("item") or "-")),
-            _e(str(record.get("repo") or "-")),
-            _e(str(record.get("by") or "unknown")),
-            _e(human_age(_drop_when(record))) if record.get("at") else "unknown",
-            _more(str(record.get("question") or record.get("brief") or ""), 120),
-            _more(str(record.get("reason") or record.get("why") or ""), 160),
-        ]
-        for record in dropped
-    ]
-    dropped_html = (
-        _table(["item", "repo", "by", "when", "question", "why"], dropped_rows)
-        if dropped_rows
-        else _nothing("No queue item has been dropped.")
-    )
-
-    rollup = model_rollup(data)
-    models_html = (
-        _table(
-            ["model", "passed first time", "sent back"],
-            [[_e(model), _e(str(passed)), _e(str(back))] for model, passed, back in rollup],
-        )
-        + "<p class='why'>A change is counted under the model recorded on the step that "
-        "finished it. &quot;Sent back&quot; is the verifier running the review twice on one "
-        "change. A change still waiting for your pass is in neither column, and nothing here "
-        "gates anything.</p>"
-        if rollup
-        else _nothing("No step has recorded the model it ran on yet.")
-    )
-
     filterable = bool(data.queued or data.jobs or data.tasks)
     filters_html = (
         _filter_controls()
@@ -2349,13 +2631,16 @@ def render_board(
         f"state {_e(data.state_path)} | roster {live}"
     )
 
-    refresh_meta = f'<meta http-equiv="refresh" content="{REFRESH_SECONDS}">'
+    refresh_meta = (
+        f'<meta http-equiv="refresh" content="{REFRESH_SECONDS}">' if open_work else ""
+    )
     updated_html = (
         f"Last updated {_e(data.generated_at)}."
         if data.generated_at
         else "This page has no draw time on record."
     )
     drawn_html = _drawn_line(data, previous_draw, previous_record)
+    open_attr = " data-open-work='1'" if open_work else ""
 
     return f"""<!doctype html>
 <html lang="en">
@@ -2368,22 +2653,17 @@ def render_board(
 <title>{_e(TITLE)}</title>
 <style>{STYLE}</style>
 </head>
-<body>
+<body{open_attr}>
 <main>
+{_asof_strip(data)}
 <h1>{_e(TITLE)}</h1>
 <p class="meta" id="updated" data-drawn="{_e(data.drawn_at or "")}"
  data-refresh="{REFRESH_SECONDS}" data-stale="{STALE_MINUTES}">{updated_html}</p>
 <p class="meta" id="drawn">{drawn_html}</p>
+<p class="meta" id="history-link">{_history_anchor(data)}</p>
+{dep_line}
 {_section("Waiting on you", len(for_you), needs_html, css="needs", ident="needs")}
-{
-        _section(
-            "Dependency pull requests",
-            dependency_count,
-            dependency_html,
-            css="dependencies compact",
-            ident="dependencies",
-        )
-    }
+{dep_section}
 {_section("Running now", len(running), running_html, ident="running")}
 {_section(CHANGED_HEADING, len(changed), changed_html, ident="changed")}
 {kanban_html}
@@ -2396,15 +2676,56 @@ def render_board(
     }
 {_section("Older done", len(older_done_rows), older_html, ident="older")}
 {_section("Full changed history", len(landed), full_changed_html, ident="history-full")}
-{_section("For " + front_door_label(data), len(worker), warnings_html, ident="front-door")}
 {_section("Agents and spaces", len(agent_rows), agents_html, ident="agents")}
 {_section("Answers", len(answer_rows), answers_html, ident="answers")}
-{_section("Dropped from the queue", len(dropped_rows), dropped_html, ident="dropped")}
-{_section("By model", len(rollup), models_html, ident="models") if rollup else ""}
 <footer>{footer}</footer>
 </details>
 </main>
 <script>{FILTER_SCRIPT}</script>
+</body>
+</html>
+"""
+
+
+def render_history(data: BoardData) -> str:
+    """The audit-like history page written beside the default board.
+
+    Full older done rows (compact), the front door's warnings, the dropped queue items
+    and the model rollup live here, so the default page stays small.
+    """
+    worker = waiting_for_worker(data)
+    warnings_html = (
+        "<ul>" + "".join(f"<li>{line}</li>" for line in worker) + "</ul>"
+        if worker
+        else _nothing(f"Nothing is waiting for {front_door_label(data)}.")
+    )
+    dropped_count, dropped_html = _dropped_html(data)
+    models_count, models_html = _models_html(data)
+    _, older_done_rows = _kanban_parts(data, _owner_waiting(data))
+    older_html = (
+        _card_table("rows-history-done", older_done_rows)
+        if older_done_rows
+        else _nothing("Nothing finished before the last 24 hours.")
+    )
+    title = "clowder board history"
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{_e(title)}</title>
+<style>{STYLE}</style>
+</head>
+<body>
+<main>
+{_asof_strip(data)}
+<h1>{_e(title)}</h1>
+<p class="meta"><a href="board.html">Back to the board</a></p>
+{_section("For " + front_door_label(data), len(worker), warnings_html, ident="front-door")}
+{_section("Dropped from the queue", dropped_count, dropped_html, ident="dropped")}
+{_section("By model", models_count, models_html, ident="models") if models_count else ""}
+{_section("All older done", len(older_done_rows), older_html, ident="older-all")}
+</main>
 </body>
 </html>
 """
@@ -2444,18 +2765,8 @@ def read_stamps(path: str | Path) -> tuple[str | None, str | None]:
     return _meta_value(text, DRAWN_META), _meta_value(text, RECORD_META)
 
 
-def write_board(data: BoardData, path: str | Path) -> Path:
-    """Draw the page, saying what moved since the page it replaces.
-
-    The old file's stamps are read here, before the write, so `render_board` stays a
-    pure function of what it is handed and the page stays one self-contained file.
-    """
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    previous_draw, previous_record = read_stamps(target)
-    page = render_board(data, previous_draw=previous_draw, previous_record=previous_record)
-    # Written through a file no other writer can share, then replaced: a browser
-    # re-reading the page on its timer must never catch half of one.
+def _write_atomic(target: Path, page: str) -> None:
+    """Write one page through a private temp file, then replace it whole."""
     temp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         temp.write_text(page, encoding="utf-8")
@@ -2466,4 +2777,23 @@ def write_board(data: BoardData, path: str | Path) -> Path:
                 temp.unlink()
             except OSError:
                 pass
+
+
+def write_board(data: BoardData, path: str | Path) -> Path:
+    """Draw the page, saying what moved since the page it replaces.
+
+    The old file's stamps are read here, before the write, so `render_board` stays a
+    pure function of what it is handed and the page stays one self-contained file. The
+    audit-like history page is written beside it (best effort; the board is the
+    deliverable and a history write failure must not lose it).
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    previous_draw, previous_record = read_stamps(target)
+    page = render_board(data, previous_draw=previous_draw, previous_record=previous_record)
+    _write_atomic(target, page)
+    try:
+        _write_atomic(target.with_name(HISTORY_NAME), render_history(data))
+    except OSError:
+        pass
     return target

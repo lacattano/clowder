@@ -188,6 +188,8 @@ def build(
     live_ok: bool = False,
     note: str | None = None,
     dependency_prs: DependencyReport | None = None,
+    roster_read_at: str | None = None,
+    github_read_at: str | None = None,
 ) -> BoardData:
     """Everything the page is drawn from, read from the record now.
 
@@ -280,6 +282,8 @@ def build(
         last_change=stamp_of(activity) if activity is not None else None,
         last_change_at=activity.isoformat() if activity is not None else None,
         live_ok=live_ok,
+        roster_read_at=roster_read_at,
+        github_read_at=github_read_at,
         note=note if note is not None else (None if live_ok else STATE_ONLY_NOTE),
         front_door_name=front_door_name,
         stranded=stranded,

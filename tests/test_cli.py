@@ -992,9 +992,9 @@ class CliTest(unittest.TestCase):
         self.assertNotIn(
             "14 days or 30?", board_part(page, "needs"), "answered leaves his section"
         )
-        card = page.split("id='card-task-t-0001'", 1)[1].split("</td>", 1)[0]
-        self.assertIn("14 days or 30?", card, "the answered question stays on the card")
-        self.assertIn("Answer: 14 days", card)
+        done = page.split("<section id='done'", 1)[1].split("</section>", 1)[0]
+        self.assertIn("t-0001", done, "the closed step is a compact Done row")
+        self.assertNotIn("14 days or 30?", done, "a done row does not carry old questions")
 
     def test_report_json_carries_state_usage_and_answer(self) -> None:
         self.dispatch(
@@ -4271,7 +4271,8 @@ class CliTest(unittest.TestCase):
         page = (self.root / "board.html").read_text(encoding="utf-8")
         owner = board_part(page, "needs")
         self.assertNotIn("reply pass", owner, "not offered as a pass")
-        self.assertIn("sent it back", page, "the front door sees it came back")
+        history_page = (self.root / "board-history.html").read_text(encoding="utf-8")
+        self.assertIn("sent it back", history_page, "the front door sees it came back")
 
     def test_an_unrelated_pass_word_does_not_hide_the_change_on_the_board(self) -> None:
         # The reviewer's case, on a scratch state: the job is passed, and an item asks a
@@ -4782,7 +4783,7 @@ class CliTest(unittest.TestCase):
         self.write_pinned_task("t-0002", lost)
         code, _, err = self.cli("board", env=self.fake_env())
         self.assertEqual(code, 0, err)
-        html = (self.root / "board.html").read_text(encoding="utf-8")
+        html = (self.root / "board-history.html").read_text(encoding="utf-8")
         worker = board_part(html, "front-door")
         self.assertIn("t-0002", worker, "a genuinely lost commit is still at risk")
         self.assertNotIn("t-0001", worker, "a rebased-away commit is not at risk")
@@ -4796,7 +4797,7 @@ class CliTest(unittest.TestCase):
         self.write_pinned_task("t-0001", lost, job="j-0001")
         code, _, err = self.cli("board", env=self.fake_env())
         self.assertEqual(code, 0, err)
-        worker = (self.root / "board.html").read_text(encoding="utf-8")
+        worker = (self.root / "board-history.html").read_text(encoding="utf-8")
         worker = board_part(worker, "front-door")
         self.assertNotIn("t-0001", worker, "the job's branch moved past the commit")
 
@@ -4810,7 +4811,8 @@ class CliTest(unittest.TestCase):
         code, _, err = self.cli("board", env=self.fake_env())
         self.assertEqual(code, 0, err)
         html = (self.root / "board.html").read_text(encoding="utf-8")
-        worker = board_part(html, "front-door")
+        history = (self.root / "board-history.html").read_text(encoding="utf-8")
+        worker = board_part(history, "front-door")
         self.assertNotIn("t-0001", worker, "a reported step on a merged job is done")
         self.assertNotIn("merge commit", worker, "no stale merge warning either")
         owner = board_part(html, "needs")
@@ -4824,7 +4826,7 @@ class CliTest(unittest.TestCase):
         self.write_pinned_task("t-0001", merged, job="j-0001", status=REPORTED)
         code, _, err = self.cli("board", env=self.fake_env())
         self.assertEqual(code, 0, err)
-        html = (self.root / "board.html").read_text(encoding="utf-8")
+        html = (self.root / "board-history.html").read_text(encoding="utf-8")
         worker = board_part(html, "front-door")
         self.assertIn("t-0001", worker)
         self.assertIn("merge commit", worker)
@@ -4843,7 +4845,7 @@ class CliTest(unittest.TestCase):
         self.write_pinned_task("t-0001", merged, job="j-0001", status=REPORTED)
         code, _, err = self.cli("board", env=self.fake_env())
         self.assertEqual(code, 0, err)
-        html = (self.root / "board.html").read_text(encoding="utf-8")
+        html = (self.root / "board-history.html").read_text(encoding="utf-8")
         worker = board_part(html, "front-door")
         self.assertIn("t-0001", worker, "a closed job did not merge the work")
         self.assertIn("merge commit", worker)
@@ -4853,7 +4855,7 @@ class CliTest(unittest.TestCase):
         self.write_pinned_task("t-0001", lost, worktree=str(self.repo_path))
         code, _, err = self.cli("board", env=self.fake_env())
         self.assertEqual(code, 0, err)
-        page = (self.root / "board.html").read_text(encoding="utf-8")
+        page = (self.root / "board-history.html").read_text(encoding="utf-8")
         # Keeping the commit is the front door's act, so the warning is in the worker
         # section and not in his queue.
         worker = board_part(page, "front-door")
@@ -4895,7 +4897,7 @@ class CliTest(unittest.TestCase):
 
         code, _, err = self.cli("board", env=self.fake_env())
         self.assertEqual(code, 0, err)
-        page = (self.root / "board.html").read_text(encoding="utf-8")
+        page = (self.root / "board-history.html").read_text(encoding="utf-8")
         worker = board_part(page, "front-door")
         self.assertNotIn("t-0001", worker, "on its branch, so not at risk yet")
 
@@ -4903,7 +4905,7 @@ class CliTest(unittest.TestCase):
         gitcmd.run_git(repo, "branch", "-D", "task/lost")
         code, _, err = self.cli("board", env=self.fake_env())
         self.assertEqual(code, 0, err)
-        page = (self.root / "board.html").read_text(encoding="utf-8")
+        page = (self.root / "board-history.html").read_text(encoding="utf-8")
         worker = board_part(page, "front-door")
         self.assertIn("t-0001", worker, "the warm memo did not hide the lost commit")
 
@@ -5232,10 +5234,12 @@ class CliTest(unittest.TestCase):
         )
         self.assertEqual(code, 0, err)
         html = (self.root / "board.html").read_text(encoding="utf-8")
-        self.assertIn("Dropped from the queue", html)
-        worker = board_part(html, "front-door")
+        self.assertNotIn("Dropped from the queue", html, "audit data left the default page")
+        history_page = (self.root / "board-history.html").read_text(encoding="utf-8")
+        self.assertIn("Dropped from the queue", history_page)
+        worker = board_part(history_page, "front-door")
         self.assertNotIn("q-0001", worker, "a dropped item is out of the waiting list")
-        history = html.split("Dropped from the queue", 1)[1]
+        history = history_page.split("Dropped from the queue", 1)[1]
         self.assertIn("q-0001", history)
         self.assertIn("already merged under PR #27", history)
         self.assertIn("topcat", history)
@@ -9074,7 +9078,8 @@ class CliTest(unittest.TestCase):
         self.cli("defects", "add", "--line", "a quirk with no job", env=self.fake_env())
         self.cli("board", env=self.fake_env())
         html = (self.root / "board.html").read_text(encoding="utf-8")
-        worker = board_part(html, "front-door")
+        history_page = (self.root / "board-history.html").read_text(encoding="utf-8")
+        worker = board_part(history_page, "front-door")
         needs = board_part(html, "needs")
         self.assertIn("seen twice, no job", worker)
         self.assertIn("d-0001", worker)
@@ -9162,7 +9167,9 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, cli.RECORD_UNREADABLE)
         page = self.root / "board.html"
         self.assertTrue(page.is_file(), "the page is still written")
-        html = page.read_text(encoding="utf-8")
+        history_page = self.root / "board-history.html"
+        self.assertTrue(history_page.is_file(), "the history page is still written")
+        html = history_page.read_text(encoding="utf-8")
         self.assertIn("defects record unreadable", html)
         self.assertIn("defects.json", html)
         self.assertIn(str(record), err)
@@ -9421,7 +9428,8 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         second = (self.root / "board.html").read_text(encoding="utf-8")
         self.assertIn("Something has changed since the page drawn at", second)
-        self.assertIn("Only opening the page counts as a look", second)
+        self.assertIn("A look is marked by the front door", second)
+        self.assertIn("board-history.html", second)
         self.assertNotIn("redraw by another command", second)
         self.assertIsNone(StateStore(self.state).catchup_at, "no draw recorded a look")
 
@@ -9544,7 +9552,8 @@ class CliTest(unittest.TestCase):
         html = (self.root / "board.html").read_text(encoding="utf-8")
         section = board_part(html, "needs")
         self.assertIn("count'>0</span>", section)
-        worker = board_part(html, "front-door")
+        history = (self.root / "board-history.html").read_text(encoding="utf-8")
+        worker = board_part(history, "front-door")
         self.assertIn("not yours", worker)
         self.assertIn("when CI is green", worker)
 

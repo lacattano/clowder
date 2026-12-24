@@ -9,10 +9,15 @@ from pathlib import Path
 from clowder import catchup as catchup_mod
 from clowder import liveboard
 from clowder.board import (
+    DETAIL_OPEN_KEY,
+    FILTER_OPEN_KEY,
     FILTER_SCRIPT,
     FILTERABLE_FIELDS,
+    HISTORY_NAME,
+    OLDER_DONE_CAP,
     OWNER_OPEN_KEY,
     OWNER_ROW_ATTR,
+    UPCOMING_FACE,
     BoardAgent,
     BoardData,
     _task_fields,
@@ -21,6 +26,7 @@ from clowder.board import (
     open_tasks,
     recent_answers,
     render_board,
+    render_history,
     running_now,
     waiting_for_worker,
     waiting_on_you,
@@ -159,20 +165,27 @@ class RenderTest(unittest.TestCase):
         self.assertNotIn("25b8", html, "no collapsed marker escape")
         self.assertNotIn("25be", html, "no open marker escape")
 
-    def test_the_page_always_reloads_itself(self) -> None:
-        # The file is rewritten by every state change, so a tab keeps up by re-reading
-        # it. Always, idle or busy: the page is a file and nobody is going to press a
-        # key for it. The reload is in the head, and the script keeps the scroll place.
-        for page in (render_board(data()), render_board(data(tasks=[task(job=None)]))):
-            self.assertIn('<meta http-equiv="refresh" content="15">', page)
-            self.assertIn(
-                '<meta http-equiv="refresh" content="15">',
-                page.split("<body>")[0],
-                "the reload belongs in the head",
-            )
+    def test_the_page_reloads_only_while_work_runs(self) -> None:
+        # The meta refresh runs only while a step is open: an idle tab must not re-read
+        # a big file every 15 seconds. On return from a hidden tab the script reloads
+        # too. The scroll place, opened details and filters survive the reload.
+        idle = render_board(data())
+        busy = render_board(data(tasks=[task(job=None)]))
+        self.assertNotIn('http-equiv="refresh"', idle, "no timer while idle")
+        self.assertIn('<meta http-equiv="refresh" content="15">', busy)
+        self.assertIn(
+            '<meta http-equiv="refresh" content="15">',
+            busy.split("<body>")[0],
+            "the reload belongs in the head",
+        )
+        for page in (idle, busy):
             self.assertIn("clowder-scroll", page, "the place he was reading is kept")
             self.assertIn("Last updated ", page)
             self.assertIn('data-stale="10"', page)
+            self.assertIn(DETAIL_OPEN_KEY, page, "open details are kept")
+            self.assertIn(FILTER_OPEN_KEY, page, "filters are kept")
+            self.assertIn("visibilitychange", page, "a hidden tab refreshes on return")
+            self.assertIn("location.reload()", page)
 
     def test_the_page_shows_when_it_was_drawn_and_what_changed_since_the_last_draw(
         self,
@@ -351,7 +364,7 @@ class RenderTest(unittest.TestCase):
             previous_draw="2026-09-27T09:30:00",
             previous_record="2026-09-27T09:30:00",
         )
-        self.assertIn('<meta http-equiv="refresh" content="15">', html)
+        self.assertNotIn('http-equiv="refresh"', html, "nothing runs, so no timer")
         self.assertIn("Something has changed since the page drawn at 2026-09-27 09:30.", html)
 
     def test_the_drawn_line_carries_no_internals(self) -> None:
@@ -368,7 +381,8 @@ class RenderTest(unittest.TestCase):
         drawn = html.split('id="drawn"', 1)[1].split("</p>", 1)[0]
         for internals in ("state.json", "redraw", "command", "meta ", "generated", "JSON"):
             self.assertNotIn(internals, drawn)
-        self.assertIn("Only opening the page counts as a look", drawn)
+        self.assertIn("A look is marked by the front door", drawn)
+        self.assertNotIn("Only opening the page counts as a look", drawn)
         self.assertNotIn("redraw by another command", html)
 
     def test_the_page_shows_when_it_was_generated_and_when_it_last_changed(self) -> None:
@@ -431,12 +445,15 @@ class RenderTest(unittest.TestCase):
             "Full changed history",
             "Agents and spaces",
             "Answers",
-            "Dropped from the queue",
         ):
             self.assertIn(heading, html)
         self.assertIn("Nothing is recorded as waiting on you.", html)
-        self.assertIn("Nothing is waiting for the front door.", html)
-        self.assertIn("No queue item has been dropped.", html)
+        for dropped_heading in ("Dropped from the queue", "By model", "For the front door"):
+            self.assertNotIn(dropped_heading, html, "audit data moved to the history page")
+        history = render_history(data())
+        self.assertIn("Nothing is waiting for the front door.", history)
+        self.assertIn("No queue item has been dropped.", history)
+        self.assertIn("Dropped from the queue", history)
 
     def test_an_open_step_is_shown(self) -> None:
         html = render_board(data(tasks=[task(job=None)], agents=[agent()]))
@@ -482,40 +499,42 @@ class RenderTest(unittest.TestCase):
         self.assertIn("the space holds an open job", todo)
 
     def test_the_worker_section_names_the_front_door(self) -> None:
-        html = render_board(data(front_door_name="topcat"))
-        self.assertIn("Nothing is waiting for topcat.", html)
+        history = render_history(data(front_door_name="topcat"))
+        self.assertIn("Nothing is waiting for topcat.", history)
 
     def test_the_front_door_name_is_used_when_its_list_is_not_empty(self) -> None:
-        html = render_board(
+        history = render_history(
             data(
                 tasks=[old_task()],
                 agents=[agent("verifier", status="idle")],
                 front_door_name="topcat",
             )
         )
-        front = html.split("<h2>For topcat", 1)[1].split("</section>", 1)[0]
+        front = history.split("<h2>For topcat", 1)[1].split("</section>", 1)[0]
         self.assertIn("no answer", front)
 
     def test_a_dropped_item_is_history_not_work(self) -> None:
-        html = render_board(data(dropped=[dropped()]))
-        self.assertIn("Dropped from the queue", html)
-        history = html.split("Dropped from the queue", 1)[1]
-        self.assertIn("q-0009", history)
-        self.assertIn("already merged under PR #27", history)
-        self.assertIn("topcat", history)
+        page = data(dropped=[dropped()])
+        html = render_board(page)
+        self.assertNotIn("Dropped from the queue", html)
+        history = render_history(page)
+        self.assertIn("Dropped from the queue", history)
+        dropped_part = history.split("Dropped from the queue", 1)[1]
+        self.assertIn("q-0009", dropped_part)
+        self.assertIn("already merged under PR #27", dropped_part)
+        self.assertIn("topcat", dropped_part)
         upcoming = html.split("<section id='upcoming'", 1)[1].split("</section>", 1)[0]
         self.assertNotIn("q-0009", upcoming, "a dropped item is not queued")
 
     def test_the_drop_history_is_newest_first(self) -> None:
-        html = render_board(
+        history = render_history(
             data(
                 dropped=[
                     dropped("q-0009", question="the first drop"),
                     dropped("q-0010", question="the second drop"),
                 ]
             )
-        )
-        history = html.split("Dropped from the queue", 1)[1]
+        ).split("Dropped from the queue", 1)[1]
         self.assertLess(history.index("q-0010"), history.index("q-0009"))
 
 
@@ -1625,7 +1644,6 @@ class WaitingTest(unittest.TestCase):
             "Full changed history",
             "Agents and spaces",
             "Answers",
-            "Dropped from the queue",
         ]
         positions = [html.index(item) for item in order]
         self.assertEqual(positions, sorted(positions), "the page reads in his order")
@@ -1637,6 +1655,8 @@ class WaitingTest(unittest.TestCase):
             "Filters",
         ):
             self.assertNotIn(old_section, first_screen, "old records are behind the toggle")
+        self.assertNotIn("By model", first_screen)
+        self.assertNotIn("For the front door", first_screen)
 
     def test_the_changed_section_is_capped_and_says_so(self) -> None:
         # The first look at an old record can hold months of merges. The newest few are
@@ -1805,7 +1825,9 @@ class WaitingTest(unittest.TestCase):
         self.assertIn("count'>3</span>", upcoming)
         for item_id in ("q-0001", "q-0002", "q-0003"):
             self.assertIn(item_id, upcoming)
-        front = html.split("<h2>For the front door", 1)[1].split("</section>", 1)[0]
+        front = (
+            render_history(page).split("<h2>For the front door", 1)[1].split("</section>", 1)[0]
+        )
         self.assertIn(
             "d-0001", front, "the defect warning is the front door's, not a queue item"
         )
@@ -1819,7 +1841,9 @@ class WaitingTest(unittest.TestCase):
         html = render_board(page)
         upcoming = html.split("<section id='upcoming'", 1)[1].split("</section>", 1)[0]
         self.assertIn("count'>2</span>", upcoming, "two queued records, two")
-        front = html.split("<h2>For the front door", 1)[1].split("</section>", 1)[0]
+        front = (
+            render_history(page).split("<h2>For the front door", 1)[1].split("</section>", 1)[0]
+        )
         self.assertIn("no answer", front, "the quiet step is a warning, not a queue item")
         self.assertNotIn("q-0001", front, "a queued item is never a warning")
 
@@ -2394,11 +2418,13 @@ class ModelRollupTest(unittest.TestCase):
                 reported_at="2026-09-27T10:00:00Z",
             )
         ]
-        html = render_board(data(tasks=steps, jobs=[merged]))
-        self.assertIn("By model", html)
-        self.assertIn("free-model", html)
-        self.assertIn("passed first time", html)
-        self.assertIn("nothing here gates anything", html, "the figure is not a gate")
+        page = data(tasks=steps, jobs=[merged])
+        html = render_board(page)
+        self.assertIn("free-model", html, "the answer records its model")
+        history = render_history(page)
+        self.assertIn("By model", history)
+        self.assertIn("passed first time", history)
+        self.assertIn("nothing here gates anything", history, "the figure is not a gate")
 
 
 class PlainNameTest(unittest.TestCase):
@@ -2634,6 +2660,117 @@ class HelpersTest(unittest.TestCase):
             written = write_board(data(), target)
             self.assertTrue(written.is_file())
             self.assertIn("clowder board", written.read_text(encoding="utf-8"))
+
+
+class Stage0Test(unittest.TestCase):
+    """Presentation caps and honest as-of stamps: the Stage 0 slim board."""
+
+    def test_asof_strip_names_each_source_and_says_not_checked(self) -> None:
+        html = render_board(
+            data(
+                generated_at="2026-12-24 14:40",
+                drawn_at="2026-12-24T14:40:00Z",
+                last_change_at="2026-12-24T14:39:00Z",
+            )
+        )
+        strip = html.split("<ul class='asof' id='asof'>", 1)[1].split("</ul>", 1)[0]
+        self.assertIn("record changed <b>", strip)
+        self.assertIn("page drawn <b>", strip)
+        self.assertIn("live roster <span class='missing'>not checked</span>", strip)
+        self.assertIn("GitHub <span class='missing'>not checked</span>", strip)
+        read = render_board(
+            data(
+                drawn_at="2026-12-24T14:40:00Z",
+                last_change_at="2026-12-24T14:39:00Z",
+                roster_read_at="2026-12-24T14:40:00Z",
+                github_read_at="2026-12-24T14:35:00Z",
+            )
+        )
+        read_strip = read.split("<ul class='asof' id='asof'>", 1)[1].split("</ul>", 1)[0]
+        self.assertIn("live roster <b>", read_strip)
+        self.assertIn("GitHub <b>", read_strip)
+        self.assertNotIn(
+            "as current as the record",
+            FILTER_SCRIPT,
+            "the stale warning may not claim the whole page is current",
+        )
+        self.assertIn("No state record has changed in", FILTER_SCRIPT)
+
+    def test_zero_dependency_report_is_a_status_line_not_a_section(self) -> None:
+        report = DependencyReport()
+        html = render_board(data(dependency_prs=report, github_read_at="2026-12-24T14:35:00Z"))
+        self.assertNotIn("<section id='dependencies'", html)
+        self.assertIn("id='dependency-line'", html)
+        self.assertIn("Dependency pull requests: none open.", html)
+        self.assertIn("GitHub read 2026-12-24 14:35.", html)
+
+    def test_upcoming_folds_to_the_oldest_three(self) -> None:
+        items = [
+            queued(f"q-{n:04d}", created_at=f"2026-12-0{n}T09:00:00Z") for n in range(1, 6)
+        ]
+        html = render_board(data(queued=items))
+        upcoming = html.split("<section id='upcoming'", 1)[1].split("</section>", 1)[0]
+        self.assertIn("5 queued; oldest waited", upcoming)
+        self.assertIn("The oldest 3 are shown.", upcoming)
+        face = upcoming.split('id="rows-todo"', 1)[1].split("</tbody>", 1)[0]
+        self.assertEqual(face.count("data-card='queued:"), UPCOMING_FACE)
+        self.assertIn("q-0001", face)
+        self.assertNotIn("q-0005", face)
+        self.assertIn("data-detail-key='upcoming:rest'", upcoming)
+        rest = upcoming.split('id="rows-todo-rest"', 1)[1].split("</tbody>", 1)[0]
+        self.assertEqual(rest.count("data-card='queued:"), 2)
+        for n in range(1, 6):
+            self.assertIn(f"q-{n:04d}", upcoming)
+
+    def test_done_24h_is_compact_rows_and_older_done_is_capped(self) -> None:
+        recent = job("j-0001", status=CLOSED, closed_at=now_iso())
+        old = [
+            job(f"j-{n:04d}", status=CLOSED, closed_at="2026-01-01T00:00:00Z")
+            for n in range(1, OLDER_DONE_CAP + 6)
+        ]
+        page = data(jobs=[recent, *old])
+        html = render_board(page)
+        done = html.split("<section id='done'", 1)[1].split("</section>", 1)[0]
+        self.assertIn("done-row", done)
+        self.assertNotIn("<div class='card'", done, "a finished change is a compact row")
+        older = html.split("<section id='older'", 1)[1].split("</section>", 1)[0]
+        older_table = older.split('id="rows-older-done"', 1)[1].split("</tbody>", 1)[0]
+        self.assertEqual(older_table.count("done-row"), OLDER_DONE_CAP)
+        self.assertIn(f"Showing the newest {OLDER_DONE_CAP} of {len(old)}.", older)
+        history = render_history(page)
+        history_table = history.split('id="rows-history-done"', 1)[1].split("</tbody>", 1)[0]
+        self.assertEqual(history_table.count("done-row"), len(old))
+
+    def test_card_face_has_title_state_one_line_and_age_detail_behind_click(self) -> None:
+        open_job = job(
+            "j-0001",
+            title="the refund change",
+            effect="a customer sees the refund window",
+            created_at="2026-09-27T09:00:00Z",
+        )
+        html = render_board(
+            data(jobs=[open_job], tasks=[task("t-0001", job="j-0001", brief="the whole brief")])
+        )
+        card = html.split("id='card-job-j-0001'", 1)[1].split("</td>", 1)[0]
+        face = card.split("card-detail", 1)[0]
+        self.assertIn("card-title'>the refund change", face)
+        self.assertIn("pill state'>", face)
+        self.assertIn("a customer sees the refund window", face)
+        self.assertIn("class='age'", face)
+        self.assertNotIn("the whole brief", face, "detail is not on the face")
+        self.assertIn("card-detail", card)
+        self.assertIn("data-detail-key='job:j-0001:detail'", card)
+        self.assertIn("the whole brief", card, "nothing is dropped")
+
+    def test_write_board_also_writes_the_history_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "board.html"
+            write_board(data(dropped=[dropped()]), target)
+            history = target.with_name(HISTORY_NAME)
+            self.assertTrue(history.is_file())
+            text = history.read_text(encoding="utf-8")
+            self.assertIn("Dropped from the queue", text)
+            self.assertIn("q-0009", text)
 
 
 if __name__ == "__main__":
