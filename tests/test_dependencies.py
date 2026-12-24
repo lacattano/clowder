@@ -287,8 +287,9 @@ class RendererTest(unittest.TestCase):
 
     def test_board_says_when_there_are_no_open_dependency_prs(self) -> None:
         html = render_board(self.data(DependencyReport()))
-        section = html.split("<section id='dependencies'", 1)[1].split("</section>", 1)[0]
-        self.assertIn("No open dependency pull requests.", section)
+        self.assertNotIn("<section id='dependencies'", html, "zero is a status line now")
+        line = html.split("id='dependency-line'", 1)[1].split("</p>", 1)[0]
+        self.assertIn("Dependency pull requests: none open.", line)
 
     def test_board_shows_a_partial_failure_even_with_zero_prs(self) -> None:
         note = (
@@ -296,9 +297,9 @@ class RendererTest(unittest.TestCase):
             "bad (gh is not signed in to GitHub)."
         )
         html = render_board(self.data(DependencyReport(note=note)))
-        section = html.split("<section id='dependencies'", 1)[1].split("</section>", 1)[0]
-        self.assertIn("No open dependency pull requests.", section)
-        self.assertIn(note, section)
+        line = html.split("id='dependency-line'", 1)[1].split("</p>", 1)[0]
+        self.assertIn("Dependency pull requests: none open.", line)
+        self.assertIn(note, line)
 
     def test_renderer_never_asks_github(self) -> None:
         report = DependencyReport(pull_requests=(pr(),))

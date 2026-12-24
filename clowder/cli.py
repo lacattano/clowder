@@ -5837,6 +5837,16 @@ def _dependency_report(config: Config, store: StateStore) -> dependencies_mod.De
     return report
 
 
+def _cache_stamp(path: Path) -> str | None:
+    """When the cached GitHub read was written, as an ISO stamp."""
+    try:
+        from datetime import UTC, datetime
+
+        return datetime.fromtimestamp(path.stat().st_mtime, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except OSError:
+        return None
+
+
 def _board_data(
     config: Config,
     store: StateStore,
@@ -5857,15 +5867,22 @@ def _board_data(
     """
     if live:
         agents, live_ok, note = _board_agents(config, timeout_s=mux_timeout_s)
+        roster_read_at = now_iso()
     else:
         agents, live_ok, note = liveboard.agents_from_state(store), False, None
+        roster_read_at = None
 
     report = dependency_report
+    github_read_at = now_iso() if dependency_report is not None else None
     if report is None:
         if read_dependencies:
             report = _dependency_report(config, store)
+            github_read_at = now_iso()
         else:
             report = dependencies_mod.load_cache(_dependency_cache_path(store))
+            cache = _dependency_cache_path(store)
+            if report is not None and cache.is_file():
+                github_read_at = _cache_stamp(cache)
 
     return liveboard.build(
         store,
@@ -5878,6 +5895,8 @@ def _board_data(
         live_ok=live_ok,
         note=note,
         dependency_prs=report,
+        roster_read_at=roster_read_at,
+        github_read_at=github_read_at,
     )
 
 

@@ -85,7 +85,9 @@ Not a sidebar panel. Built in step 4: `clowder board` writes one file, so it sur
 context and needs no server. It opens with what is waiting on the human - a decision, a finished
 review, or work on no branch - then open steps, agents and their spaces, answers, and jobs. It
 works with the multiplexer unreadable, because the state file is enough to be useful, and every
-word that came from a worker is escaped.
+word that came from a worker is escaped. Since Stage 0 (t-2238) the default page is small and
+carries an as-of strip per source; the audit-like record (front-door warnings, dropped queue
+items, model rollup, full older done) is written beside it as `board-history.html`.
 
 ### 9. Hide tool-call noise in the front-door pane
 
@@ -375,8 +377,11 @@ job that was already merged, and he asked "is this right?". Three fixes:
   decision: a pass has its own field (`job pass`), and `--open-decision` is only an open question.
 - The merge line matches the tool: the front door merges on his recorded word once the checks are
   green. It is his word that is missing, so the item says so, and it disappears once he gives it.
-- The page prints when it was generated, in the body, and says that a tab keeps what it loaded.
-  It reloads itself, but only a command rewrites the file, so an old time is the staleness.
+- The page printed when it was generated, in the body, and said a tab keeps what it loaded.
+  Since Stage 0 it prints one as-of stamp per source (record changed, page drawn, live roster
+  read, GitHub read) and says "not checked" when a source was not read; the staleness warning
+  names what is old instead of claiming the whole page is current. A command rewrites the file,
+  so the record time is the staleness of record facts, and the read times are the others'.
 
 ### 23. State saves serialize, and a lost update is refused
 
@@ -543,19 +548,23 @@ flag each command had to carry, and it led with a catch-up scroll and then the f
   builder the CLI attaches in `_context` (which is where the config's front door name and box line
   live); a store with no builder still writes, from the record alone. A page that cannot be written
   is one warning on stderr: the record is saved and the command succeeds.
-- **The page is short and ordered.** Waiting on you (newest first, one line each, the word that
-  answers it, the detail folded), Running now (agent, step id, what it is doing, its age), Queued
-  (one line each with why it waits, oldest first), Finished in the last 24 hours (folded). One
-  "show all history" toggle holds everything else: the catch-up is gone from the page (its numbering
-  would contradict the newest-first list; `clowder catchup` still prints it), and the kanban,
-  filters, answers, dropped items and older finished work live behind the toggle. A page whose first
-  screen is a scroll is a page he stops opening.
+- **The page is short and ordered.** Stage 0 (t-2238): a single-column flow; Waiting on you
+  (newest first, one line each, the word that answers it, the detail folded) in an amber band;
+  Running now (agent, step id, what it is doing, its age); What landed since you last looked;
+  then Upcoming (summary plus the oldest few one-liners, the rest behind a click), In Progress
+  (compact cards: title, state, one line, age; detail behind a click) and Done 24h (compact
+  rows). All records holds filters, capped older done (newest 50), full changed history, agents
+  and answers; the audit parts (front-door warnings, dropped items, model rollup, full older
+  done) moved to board-history.html. A page whose first screen is a scroll is a page he stops
+  opening.
 - **Nothing prints a whole brief.** A step's question, a queue item's text and an owner item's detail
   are clipped to a couple of lines with the whole text folded into a `<details>`. Nothing is dropped.
-- **It cannot look fresh when it is not.** The head carries a 15-second meta refresh, and the script
-  keeps the scroll position across it. The "last updated" line shows its own age, and past 10
-  minutes it is drawn in the warning colour with the reason: the record has not changed since the
-  page was written, so the page is as current as the record.
+- **It cannot look fresh when it is not.** The head carries a 15-second meta refresh only while a
+  step is open; an idle page does not reload on a timer (a hidden tab reloads on return). An
+  as-of strip names the record time, page draw, live roster read and GitHub read, and says "not
+  checked" for any source not read. The staleness line past 10 minutes says no state record has
+  changed and points at those read times - never "as current as the record". A look is marked by
+  the front door's catchup or `board --looked`; opening a file is not seen.
 - **It does not call a thing fine when it cannot see it.** A step with no report and no live read
   says "unknown for ...", an agent whose state was not read says "unknown", and a job with no branch
   says "branch unknown". The word "unknown" is the page declining to guess.
@@ -836,12 +845,15 @@ well". Measured on this box: a plain command took 0.9s, `clowder agents` 3.3s, `
   commit check on this record, about 1.4s in-process and the larger part of the 3.15s wall time.
   A 0.62s figure quoted earlier was a run where every memo answer still held - a best case, not the
   number. That check is the next target; it is untouched here.
-- **The order is his.** "For you" (one line per question, the change's own name he replies
-  with, and how long it has waited), "Running now" (each worker, what it is on, how long, what it costs the
-  box), plus one line of what the box has left and what the gate would decide now,
-  "Waiting for a worker" (the front door's queue, oldest first, with its own warnings), then
-  "What landed since you last looked". The records follow, unchanged: the filterable cards,
-  agents and spaces, answers, dropped items, the model rollup.
+- **The order is his.** Wait on you (one line per question, the change's own name he replies
+  with, and how long it has waited), "Running now" (each worker, what it is on, how long, what it
+  costs the box), plus one line of what the box has left and what the gate would decide now, then
+  "What landed since you last looked". The compact active work follows: Upcoming is a summary
+  plus the oldest three one-liners (the rest behind a click on the same page), In Progress is
+  compact cards, Done 24h is compact rows. All records holds filters, capped older done (newest
+  50, the rest in `board-history.html`), full changed history, agents and spaces, answers. The
+  audit-like parts - front-door warnings, dropped queue items, the model rollup and the full
+  older done list - live in `board-history.html`, not the default file.
 - **"What landed" is scoped to what it counts.** The section reads the owner's last look, not the
   page's last draw. A draw is a moment the tool chose; a look is his, recorded on `board --open`
   and on `board --looked` when the front door relays the page. Every state-changing command
@@ -853,8 +865,10 @@ well". Measured on this box: a plain command took 0.9s, `clowder agents` 3.3s, `
   newest 12 of N" when the record is older, because a first look at an old record held months of
   merges. The footer keeps the page's own age: generated at, and the record's last change.
 - **It says when it was drawn, and reloads only while work runs.** The page always carried a 30s
-  meta refresh. It now carries one only while a step is in flight: the browser re-reads the file,
-  and the box draws nothing between commands, so an idle timer is flicker. The alternative - a
+  meta refresh (later 15s); it now carries one only while a step is in flight. A hidden tab
+  reloads when it becomes visible again; idle, no timer runs. Opened details (owner rows and
+  ordinary disclosures) and filter values survive the reload in sessionStorage, and a long
+  default page no longer sits in front of the browser in the first place. The alternative - a
   timer that redraws the page while work runs - would cost a render per tick; at the measured
   0.23s for a state change on a small state, and 3.15s on this record, that is 27s to 6 minutes of
   CPU per hour per open page, plus a process to start and stop. The meta refresh costs a file read
@@ -900,9 +914,9 @@ The list is now built once, in `owner.waiting_on_owner(tasks, jobs)`, and every 
   front door publishes it and CI runs), and one whose word is recorded and is waiting on CI before
   the front door merges it.
 - **The board's "work at risk" line moved to the front-door section.** Keeping a stranded commit
-  is the front door's act, and it was the only line in "For you" that `start` could not know; with
-  it here, the section's count is exactly his list. Nothing is deleted: the line and its command
-  are unchanged, in the section that waits for the front door.
+  is the front door's act, and it was the only line in "Waiting on you" that `start` could not
+  know; with it here, the section's count is exactly his list. Nothing is deleted: the line and
+  its command are unchanged, in the front-door section of `board-history.html`.
 - **One count, two views.** `start`, the board's "For you", and the generated handover all call
   that function, so a count cannot say zero while a line is on the page. A test patches the one
   function and asserts all three views render its output, which is the shared path rather than
