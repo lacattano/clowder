@@ -238,20 +238,18 @@ class SkillTest(unittest.TestCase):
         text = " ".join(read_skill().split())
         self.assertIn("A question is not asked until it is on the board", text)
         self.assertIn(
-            "Every decision put to the owner in chat is recorded in the same turn", text
-        )
-        self.assertIn("`clowder owner <task> --item` (one line, his words)", text)
-        self.assertIn(
-            "`--detail` (what it is, the options, what each costs, your recommendation)", text
-        )
-        self.assertIn("The chat message names the item so he can find it.", text)
-        self.assertIn("If it is not recorded, do not ask it.", text)
-        self.assertIn(
-            "If it belongs to no open task, record it against the task it arose "
-            "from - a closed one is fine; a question on a closed task still shows on the "
-            "board.",
+            "Every decision put to the owner in chat is recorded in the same turn as a "
+            "Decision",
             text,
         )
+        self.assertIn("`clowder decision add --question TEXT", text)
+        self.assertIn("2 to 4 options, each with its one-line cost", text)
+        self.assertIn("A question is not asked until it exists as a Decision record", text)
+        self.assertIn("the chat message names it", text)
+        self.assertIn(
+            "If it belongs to no open task, record it against the task it arose", text
+        )
+        self.assertIn("`owner --item` stays for notes.", text)
         skill = read_skill()
         start = skill.split("## Starting after a refresh", 1)[1].split(chr(10) + "## ", 1)[0]
         self.assertIn(

@@ -55,6 +55,7 @@ from .state import (
     FAILED,
     OWNER_GATE_WORDS,
     REPORTED,
+    Decision,
     Job,
     Queued,
     Task,
@@ -714,6 +715,7 @@ class BoardData:
     tasks: list[Task] = field(default_factory=list)
     jobs: list[Job] = field(default_factory=list)
     queued: list[Queued] = field(default_factory=list)
+    decisions: list[Decision] = field(default_factory=list)
     agents: list[BoardAgent] = field(default_factory=list)
     state_path: str = ""
     # `generated_at` is the local stamp a person reads, and the page's own age for the
@@ -966,6 +968,7 @@ def _owner_waiting(data: BoardData) -> list[owner_mod.Waiting]:
     his, _ = owner_mod.waiting_on_owner(
         data.tasks,
         data.jobs,
+        decisions=data.decisions,
         rereview=data.rereview,
         review_unconfirmed=data.review_unconfirmed,
     )
@@ -1032,9 +1035,10 @@ def waiting_on_you(data: BoardData) -> list[str]:
         # the page by default.
         # The row's key is what the page remembers an opened detail by across a reload:
         # the change's own name and the row's kind, never its place in the list.
+        detail_label = item.detail_label or "the detail"
         detail = (
             f"<details class='more' {OWNER_ROW_ATTR}=\"{_e(_owner_row_key(item))}\">"
-            f"<summary>the detail</summary>"
+            f"<summary>{_e(detail_label)}</summary>"
             f"<div class='owner-detail'>{_e(item.detail)}</div></details>"
             if item.detail
             else ""
@@ -1070,6 +1074,7 @@ def waiting_for_worker(data: BoardData) -> list[str]:
     _, not_his = owner_mod.waiting_on_owner(
         data.tasks,
         data.jobs,
+        decisions=data.decisions,
         rereview=data.rereview,
         review_unconfirmed=data.review_unconfirmed,
     )

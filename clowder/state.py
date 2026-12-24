@@ -34,6 +34,8 @@ KNOWN_KEYS = {
     "tasks",
     "jobs",
     "queued",
+    "decisions",
+    "decision_seq",
     "seen",
     "catchup_at",
     "agents",
@@ -59,8 +61,10 @@ CHANGES_REQUESTED = "changes-requested"
 REVIEW_VERDICTS = (PASSED, CHANGES_REQUESTED)
 
 OPEN = "open"
+ANSWERED = "answered"
 
 JOB_STATUSES = (OPEN, CLOSED)
+DECISION_STATUSES = (OPEN, ANSWERED)
 
 
 @dataclass
@@ -533,6 +537,50 @@ class Reservation:
         return f"t-{self.seq_before + 1:04d}"
 
 
+@dataclass
+class Decision:
+    """One question put to the owner, as its own record.
+
+    The question is one line in his words; the options each carry a label and a
+    one-line effect; the recommendation and source say what the front door thinks and
+    where the question came from. Answering records the owner's word and the date.
+    """
+
+    id: str
+    question: str
+    options: list[dict[str, str]] = field(default_factory=list)
+    created_at: str = field(default_factory=now_iso)
+    status: str = OPEN
+    recommendation: str | None = None
+    source: str | None = None
+    job: str | None = None
+    task: str | None = None
+    created_by: str | None = None
+    answered_at: str | None = None
+    answer: str | None = None
+    answered_by: str | None = None
+    extra: dict[str, object] = field(default_factory=dict, repr=False, compare=False)
+
+    @property
+    def is_open(self) -> bool:
+        return self.status == OPEN and not self.answer
+
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> Decision:
+        known = {f for f in cls.__dataclass_fields__ if f != "extra"}  # type: ignore[attr-defined]
+        extra = {key: value for key, value in data.items() if key not in known}
+        clean = {key: value for key, value in data.items() if key in known}
+        try:
+            decision = cls(**clean)  # type: ignore[arg-type]
+        except TypeError as exc:
+            raise StateError(f"decision record is malformed: {exc}") from exc
+        decision.extra = extra
+        return decision
+
+    def to_dict(self) -> dict[str, object]:
+        return _with_extra(self)
+
+
 class StateStore:
     """Read and write the state file. One instance per command run."""
 
@@ -541,9 +589,11 @@ class StateStore:
         self._seq = 0
         self._job_seq = 0
         self._queue_seq = 0
+        self._decision_seq = 0
         self._tasks: dict[str, Task] = {}
         self._jobs: dict[str, Job] = {}
         self._queued: dict[str, Queued] = {}
+        self._decisions: dict[str, Decision] = {}
         # Agent readiness records, keyed by the live agent name.
         self._agents: dict[str, dict[str, object]] = {}
         # What the owner has already been shown: item key -> the moment it carried when
@@ -562,6 +612,7 @@ class StateStore:
         self._base_tasks: dict[str, dict[str, object]] = {}
         self._base_jobs: dict[str, dict[str, object]] = {}
         self._base_queued: dict[str, dict[str, object]] = {}
+        self._base_decisions: dict[str, dict[str, object]] = {}
         self._base_agents: dict[str, dict[str, object]] = {}
         self._thread_lock = threading.Lock()
         # True while `reserved()` holds the file lock, so a save inside that block
@@ -590,6 +641,7 @@ class StateStore:
         self._seq = self._int_field(raw, "seq")
         self._job_seq = self._int_field(raw, "job_seq")
         self._queue_seq = self._int_field(raw, "queue_seq")
+        self._decision_seq = self._int_field(raw, "decision_seq")
         self._base_rev = self._int_field(raw, "rev")
         seen = raw.get("seen")
         self._seen = (
@@ -613,6 +665,10 @@ class StateStore:
             str(key): Queued.from_dict(self._record(record, key, "queued item"))
             for key, record in self._records(raw, "queued").items()
         }
+        self._decisions = {
+            str(key): Decision.from_dict(self._record(record, key, "decision"))
+            for key, record in self._records(raw, "decisions").items()
+        }
         agents = raw.get("agents", {})
         self._agents = (
             {str(key): dict(value) for key, value in agents.items() if isinstance(value, dict)}
@@ -627,6 +683,8 @@ class StateStore:
             self._note_extra("task", key, task.extra)
         for key, item in self._queued.items():
             self._note_extra("queued item", key, item.extra)
+        for key, decision in self._decisions.items():
+            self._note_extra("decision", key, decision.extra)
         self._snapshot_base()
         self._loaded = True
         return self
@@ -671,6 +729,9 @@ class StateStore:
         self._base_tasks = {key: task.to_dict() for key, task in self._tasks.items()}
         self._base_jobs = {key: job.to_dict() for key, job in self._jobs.items()}
         self._base_queued = {key: item.to_dict() for key, item in self._queued.items()}
+        self._base_decisions = {
+            key: decision.to_dict() for key, decision in self._decisions.items()
+        }
         self._base_agents = {key: dict(value) for key, value in self._agents.items()}
 
     def _note_extra(self, label: str, key: object, extra: dict[str, object]) -> None:
@@ -750,6 +811,7 @@ class StateStore:
         self._tasks.clear()
         self._jobs.clear()
         self._queued.clear()
+        self._decisions.clear()
         self._agents.clear()
         self._seen.clear()
         self._catchup_at = None
@@ -757,6 +819,7 @@ class StateStore:
         self._seq = 0
         self._job_seq = 0
         self._queue_seq = 0
+        self._decision_seq = 0
         self._base_rev = 0
         self.load()
 
@@ -769,6 +832,8 @@ class StateStore:
             "seq": self._seq,
             "job_seq": self._job_seq,
             "queue_seq": self._queue_seq,
+            "decision_seq": self._decision_seq,
+            "decisions": {did: dec.to_dict() for did, dec in self._decisions.items()},
             "tasks": {tid: task.to_dict() for tid, task in self._tasks.items()},
             "jobs": {jid: job.to_dict() for jid, job in self._jobs.items()},
             "queued": {qid: item.to_dict() for qid, item in self._queued.items()},
@@ -837,10 +902,18 @@ class StateStore:
             self._records(raw, "queued"),
             Queued.from_dict,
         )
+        self._decisions = self._merge_records(
+            "decision",
+            self._decisions,
+            self._base_decisions,
+            self._records(raw, "decisions"),
+            Decision.from_dict,
+        )
         self._agents = self._merge_agents(raw)
         self._seq = max(self._seq, self._int_field(raw, "seq"))
         self._job_seq = max(self._job_seq, self._int_field(raw, "job_seq"))
         self._queue_seq = max(self._queue_seq, self._int_field(raw, "queue_seq"))
+        self._decision_seq = max(self._decision_seq, self._int_field(raw, "decision_seq"))
         # A read is a snapshot of what he has seen, so the later read wins whole: two
         # panes reading at once must not merge into a picture neither of them was
         # shown.
@@ -977,6 +1050,34 @@ class StateStore:
     def all_queued(self) -> list[Queued]:
         self.load()
         return sorted(self._queued.values(), key=lambda item: item.created_at)
+
+    # -- decisions ---------------------------------------------------------
+
+    def next_decision_id(self) -> str:
+        self.load()
+        self._decision_seq += 1
+        return f"dec-{self._decision_seq:04d}"
+
+    def add_decision(self, decision: Decision) -> Decision:
+        self.load()
+        if decision.id in self._decisions:
+            raise StateError(f"decision {decision.id} already exists")
+        self._decisions[decision.id] = decision
+        return decision
+
+    def get_decision(self, decision_id: str) -> Decision:
+        self.load()
+        decision = self._decisions.get(decision_id)
+        if decision is None:
+            raise StateError(f"no decision {decision_id!r} in {self.path}")
+        return decision
+
+    def all_decisions(self) -> list[Decision]:
+        self.load()
+        return sorted(self._decisions.values(), key=lambda d: (d.created_at, d.id))
+
+    def open_decisions(self) -> list[Decision]:
+        return [decision for decision in self.all_decisions() if decision.is_open]
 
     @property
     def catchup_at(self) -> str | None:

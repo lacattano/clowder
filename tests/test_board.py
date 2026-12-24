@@ -41,6 +41,7 @@ from clowder.state import (
     FAILED,
     PASSED,
     REPORTED,
+    Decision,
     Job,
     Queued,
     StateStore,
@@ -2771,6 +2772,72 @@ class Stage0Test(unittest.TestCase):
             text = history.read_text(encoding="utf-8")
             self.assertIn("Dropped from the queue", text)
             self.assertIn("q-0009", text)
+
+
+class Stage1DecisionBandTest(unittest.TestCase):
+    """Decisions are first-class rows in the owner's waiting band."""
+
+    def test_a_decision_row_carries_reply_word_age_and_detail(self) -> None:
+        decision = Decision(
+            id="dec-0001",
+            question="14 days or 30?",
+            options=[
+                {"label": "A", "effect": "14 days, costs less"},
+                {"label": "B", "effect": "30 days, costs more"},
+            ],
+            recommendation="A",
+            source="report t-0100",
+            created_at="2026-09-27T09:00:00Z",
+        )
+        html = render_board(data(decisions=[decision]))
+        section = html.split("<section id='needs'", 1)[1].split("</section>", 1)[0]
+        self.assertIn("14 days or 30?", section)
+        self.assertIn("reply with your answer", section)
+        self.assertIn("waited ", section)
+        self.assertIn('data-owner-row="decision:dec-0001"', section)
+        self.assertIn("- A: 14 days, costs less", section)
+        self.assertIn("- B: 30 days, costs more", section)
+        self.assertIn("Recommendation: A", section)
+        self.assertIn("Source: report t-0100", section)
+
+    def test_decisions_are_newest_first_in_the_band(self) -> None:
+        old = Decision(
+            id="dec-0001",
+            question="older question?",
+            options=[{"label": "A", "effect": "x"}, {"label": "B", "effect": "y"}],
+            created_at="2026-09-27T08:00:00Z",
+        )
+        new = Decision(
+            id="dec-0002",
+            question="newer question?",
+            options=[{"label": "C", "effect": "z"}, {"label": "D", "effect": "w"}],
+            created_at="2026-09-27T10:00:00Z",
+        )
+        html = render_board(data(decisions=[old, new]))
+        section = html.split("<section id='needs'", 1)[1].split("</section>", 1)[0]
+        self.assertLess(section.index("newer question?"), section.index("older question?"))
+
+    def test_an_answered_decision_leaves_the_band(self) -> None:
+        answered = Decision(
+            id="dec-0001",
+            question="14 days or 30?",
+            options=[{"label": "A", "effect": "x"}, {"label": "B", "effect": "y"}],
+            status="answered",
+            answer="14 days",
+            answered_at="2026-09-27T10:00:00Z",
+        )
+        html = render_board(data(decisions=[answered]))
+        section = html.split("<section id='needs'", 1)[1].split("</section>", 1)[0]
+        self.assertNotIn("14 days or 30?", section)
+        self.assertIn("Nothing is recorded as waiting on you.", section)
+
+    def test_a_chat_only_question_is_not_shown(self) -> None:
+        html = render_board(data())
+        section = html.split("<section id='needs'", 1)[1].split("</section>", 1)[0]
+        self.assertIn("Nothing is recorded as waiting on you.", section)
+        self.assertIn(
+            "a report the front door holds in its words will not appear here", section
+        )
 
 
 if __name__ == "__main__":

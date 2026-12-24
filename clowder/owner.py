@@ -31,7 +31,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 
-from .state import CHANGES_REQUESTED, PASSED, Job, Task
+from .state import CHANGES_REQUESTED, PASSED, Decision, Job, Task
 from .timeutil import elapsed_seconds, human_age
 
 # A change waiting for a walkthrough past this long is flagged, so a change cannot sit
@@ -147,6 +147,7 @@ class Waiting:
     id: str
     job: str | None = None
     detail: str | None = None
+    detail_label: str | None = None
 
     @property
     def waited(self) -> str:
@@ -189,6 +190,30 @@ def names_the_merge(text: str) -> bool:
     duplicate (noise), a false hit could hide a decision, so only the explicit word counts.
     """
     return "merge" in " ".join(text.split()).lower()
+
+
+def decision_detail(decision: Decision) -> str | None:
+    """The body of a Decision row: each option with its cost, then the rest.
+
+    One line per option, in the order the front door gave them; then the
+    recommendation and the source, when either was recorded. Nothing is invented and
+    nothing is clipped.
+    """
+    lines: list[str] = []
+    for option in decision.options:
+        if not isinstance(option, dict):
+            continue
+        label = str(option.get("label") or "").strip()
+        effect = str(option.get("effect") or "").strip()
+        if label and effect:
+            lines.append(f"- {label}: {effect}")
+        elif label or effect:
+            lines.append(f"- {label or effect}")
+    if decision.recommendation:
+        lines.append(f"Recommendation: {decision.recommendation}")
+    if decision.source:
+        lines.append(f"Source: {decision.source}")
+    return "\n".join(lines) or None
 
 
 def _open_steps(tasks: Iterable[Task]) -> dict[str, int]:
@@ -239,6 +264,7 @@ def waiting_on_owner(
     tasks: Iterable[Task],
     jobs: Iterable[Job],
     *,
+    decisions: Iterable[Decision] = (),
     rereview: Mapping[str, str] | None = None,
     review_unconfirmed: Iterable[str] = (),
 ) -> tuple[list[Waiting], list[NotYours]]:
@@ -266,6 +292,39 @@ def waiting_on_owner(
     his: list[Waiting] = []
     named_by_item: set[str] = set()
     pass_item_on_job: set[str] = set()
+    tasks_by_id = {task.id: task for task in task_list}
+    for decision in decisions:
+        # A Decision record is a question in its own right. Only an unanswered one
+        # stands; a chat-only question that was never recorded is not in this list.
+        if not decision.is_open:
+            continue
+        job = jobs_by_id.get(decision.job or "")
+        task = tasks_by_id.get(decision.task or "")
+        if job is not None:
+            name = change_name(job)
+            job_id: str | None = job.id
+        elif task is not None:
+            name = belongs_to(task)
+            job_id = job_of(task)
+        else:
+            name = decision.id
+            job_id = None
+        his.append(
+            Waiting(
+                kind=DECISION,
+                name=name,
+                heading=" ".join(decision.question.split()),
+                note="your move",
+                action=ACTIONS[DECISION],
+                since=decision.created_at,
+                id=decision.id,
+                job=job_id,
+                detail=decision_detail(decision),
+                detail_label="options, recommendation and source"
+                if decision.recommendation
+                else "options and source",
+            )
+        )
     for task in task_list:
         # A recorded question waits on him until it is cleared or answered, whatever
         # happened to the step that carried it. Seen 2026-10-27: three owner items sat

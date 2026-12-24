@@ -87,7 +87,9 @@ review, or work on no branch - then open steps, agents and their spaces, answers
 works with the multiplexer unreadable, because the state file is enough to be useful, and every
 word that came from a worker is escaped. Since Stage 0 (t-2238) the default page is small and
 carries an as-of strip per source; the audit-like record (front-door warnings, dropped queue
-items, model rollup, full older done) is written beside it as `board-history.html`.
+items, model rollup, full older done) is written beside it as `board-history.html`. Since
+Stage 1 (t-2252) a question for the owner is a first-class Decision record, and the board's top
+band renders unanswered ones with their reply word, age, options, recommendation and source.
 
 ### 9. Hide tool-call noise in the front-door pane
 
@@ -549,7 +551,9 @@ flag each command had to carry, and it led with a catch-up scroll and then the f
   live); a store with no builder still writes, from the record alone. A page that cannot be written
   is one warning on stderr: the record is saved and the command succeeds.
 - **The page is short and ordered.** Stage 0 (t-2238): a single-column flow; Waiting on you
-  (newest first, one line each, the word that answers it, the detail folded) in an amber band;
+  (newest first, one line each, the word that answers it, the detail folded) in an amber band -
+  and since Stage 1 an unanswered Decision record appears there with its question, the reply
+  word, the age, and its options, recommendation and source one click away;
   Running now (agent, step id, what it is doing, its age); What landed since you last looked;
   then Upcoming (summary plus the oldest few one-liners, the rest behind a click), In Progress
   (compact cards: title, state, one line, age; detail behind a click) and Done 24h (compact
@@ -721,6 +725,21 @@ field, so everything went into it: the question, the options, the costs and the 
   would be the same decision twice. The check is the literal word, because a miss shows a
   duplicate and a false hit would hide a decision - and hiding is the worse failure. An item
   about something else on the same job leaves the merge line in place.
+- **A Decision record, since t-2252 (Stage 1).** A structured question is one top-level
+  `decisions` entry in the state file: `dec-####` id, one-line `question` (<=120 chars),
+  2-4 `options` each `{label, effect}` with its one-line cost, optional `recommendation`,
+  `source`, `job` and `task` links, `status` open/answered, `created_at`, and on answer
+  `answer`, `answered_at`, `answered_by`. Commands: `clowder decision add --question ...
+  --option "LABEL: EFFECT" ... [--recommend ...] [--source ...] [--job ID|--task ID]`,
+  `clowder decision answer <id> --word TEXT [--by NAME]`, `clowder decision list [--open]
+  [--json]`. `owner.waiting_on_owner` takes `decisions` and includes only unanswered ones,
+  alongside the existing `owner_item`, `open_decision`, merge-word and walkthrough rows; a
+  decision's row id is its Decision id and its reply name is the change's own (`PR N` or
+  job id) or its task id, falling back to the Decision id. The schema version did not move:
+  an older state file without `decisions` loads as empty. The legacy `owner --item` and
+  `--open-decision` fields stay readable; no migration rewrites them. A question is not
+  asked of the owner until its Decision record exists, in the front door's question rule in
+  `skills/dispatching-work/SKILL.md`.
 
 ### 35. A published job parks its branch and frees its space
 
@@ -905,9 +924,10 @@ moment". That question is the defect.
 
 The list is now built once, in `owner.waiting_on_owner(tasks, jobs)`, and every view renders it:
 
-- **His list, three kinds.** A decision recorded on a task (`owner --item` or `--open-decision`);
-  a change that is passed, published and waiting only for his merge word; a change whose review
-  is finished and which waits for him to be walked through it. Each line carries the thing in his
+- **His list, three kinds.** A decision (a Decision record since t-2252, or a legacy
+  `owner --item` / `--open-decision`); a change that is passed, published and waiting only for
+  his merge word; a change whose review is finished and which waits for him to be walked
+  through it. Each line carries the thing in his
   words, the word that answers it ("reply with your answer", "reply merge", "reply pass, or what
   to change"), and how long it has waited. No task or job id: the number is the view's own.
 - **Not his, listed apart and never counted.** A passed change that is not yet published (the
