@@ -35,6 +35,11 @@ BUILT_DELIVERY_MODES = ("local-only",)
 DEFAULT_GIT_NAME = "clowder-bot"
 DEFAULT_GIT_EMAIL = "94532220+lacattano@users.noreply.github.com"
 
+# Context cleanup: only at a safe boundary, and only when the session is large
+# enough that the boundary is worth a summarization call.
+DEFAULT_CONTEXT_THRESHOLD_TOKENS = 250_000
+DEFAULT_CONTEXT_TIMEOUT_SECONDS = 120.0
+
 SEARCH_NAMES = ("clowder.config.toml", "clowder.toml")
 
 
@@ -94,6 +99,21 @@ class Config:
     # How long a working agent may go with no state or report change before the
     # roster flags it for a pane check. 0 switches that flag off.
     agent_quiet_minutes: float = 20.0
+    # Context cleanup. Compaction runs only when a session is idle at a safe
+    # boundary and its context is above the threshold; the threshold only says
+    # whether that boundary is worth acting on. The front door has its own
+    # optional threshold because it is the long-lived session.
+    context_enabled: bool = True
+    context_threshold_tokens: int = DEFAULT_CONTEXT_THRESHOLD_TOKENS
+    context_front_door_threshold_tokens: int | None = None
+    context_timeout_seconds: float = DEFAULT_CONTEXT_TIMEOUT_SECONDS
+
+    @property
+    def front_door_context_threshold(self) -> int:
+        """The threshold applied to the front door's context."""
+        if self.context_front_door_threshold_tokens is not None:
+            return self.context_front_door_threshold_tokens
+        return self.context_threshold_tokens
 
     @property
     def floors(self) -> box.Floors:
@@ -171,6 +191,10 @@ class Config:
             "heavy_min_hard_gib": self.heavy_min_hard_gib,
             "heavy_max_load": self.heavy_max_load,
             "agent_quiet_minutes": self.agent_quiet_minutes,
+            "context_enabled": self.context_enabled,
+            "context_threshold_tokens": self.context_threshold_tokens,
+            "context_front_door_threshold_tokens": (self.context_front_door_threshold_tokens),
+            "context_timeout_seconds": self.context_timeout_seconds,
         }
 
 
@@ -241,6 +265,7 @@ def load_config(explicit: str | Path | None = None) -> Config:
     git = _table(raw, "git", source)
     gates = _table(raw, "gates", source)
     agents = _table(raw, "agents", source)
+    context = _table(raw, "context", source)
 
     workspace_root = _opt_path(os.environ.get("CLOWDER_WORKSPACE") or workspace.get("root"))
 
@@ -383,6 +408,39 @@ def load_config(explicit: str | Path | None = None) -> Config:
     if agent_quiet_minutes is None:
         agent_quiet_minutes = 20.0
 
+    unknown_context = set(context) - {
+        "enabled",
+        "threshold_tokens",
+        "front_door_threshold_tokens",
+        "timeout_seconds",
+    }
+    if unknown_context:
+        raise ConfigError(f"{source}: unknown context keys: {sorted(unknown_context)}")
+    context_enabled = context.get("enabled", True)
+    if not isinstance(context_enabled, bool):
+        raise ConfigError(f"{source}: context.enabled must be true or false")
+    threshold = _opt_int(
+        context.get("threshold_tokens", DEFAULT_CONTEXT_THRESHOLD_TOKENS),
+        "context.threshold_tokens",
+        source,
+    )
+    if threshold is None:
+        threshold = DEFAULT_CONTEXT_THRESHOLD_TOKENS
+    front_door_threshold = _opt_int(
+        context.get("front_door_threshold_tokens"),
+        "context.front_door_threshold_tokens",
+        source,
+    )
+    timeout_seconds = _opt_number(
+        context.get("timeout_seconds", DEFAULT_CONTEXT_TIMEOUT_SECONDS),
+        "context.timeout_seconds",
+        source,
+    )
+    if timeout_seconds is None:
+        timeout_seconds = DEFAULT_CONTEXT_TIMEOUT_SECONDS
+    if timeout_seconds <= 0:
+        raise ConfigError(f"{source}: context.timeout_seconds must be above 0")
+
     return Config(
         home=home,
         source=source,
@@ -411,6 +469,10 @@ def load_config(explicit: str | Path | None = None) -> Config:
         heavy_min_hard_gib=heavy_min_hard_gib,
         heavy_max_load=heavy_max_load,
         agent_quiet_minutes=agent_quiet_minutes,
+        context_enabled=context_enabled,
+        context_threshold_tokens=threshold,
+        context_front_door_threshold_tokens=front_door_threshold,
+        context_timeout_seconds=timeout_seconds,
     )
 
 
@@ -442,6 +504,17 @@ def _opt_number(value: object, label: str, source: Path | None) -> float | None:
     if number < 0:
         raise ConfigError(f"{source}: {label} must be 0 or more")
     return number
+
+
+def _opt_int(value: object, label: str, source: Path | None) -> int | None:
+    """An optional whole number of tokens. Booleans are not numbers here."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{source}: {label} must be a whole number")
+    if value < 0:
+        raise ConfigError(f"{source}: {label} must be 0 or more")
+    return value
 
 
 def _opt_argv(value: object, label: str, source: Path | None) -> tuple[str, ...] | None:

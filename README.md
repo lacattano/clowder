@@ -60,6 +60,68 @@ the end. The tool never commits, pushes or merges for you.
 
 Add `.worktrees/` to each repo's `.gitignore`.
 
+### Context cleanup
+
+Long-lived Pi sessions resend their whole context on every turn, so a session that grows to
+hundreds of thousands of tokens costs money every time it moves. Clowder cleans up at a
+boundary, never in the middle of a task:
+
+- A worker compacted only after the work at hand is settled: a step report or handover is
+  complete, a job is merged, published or passed and handed back, the pane is idle with no open
+  step, or the agent is about to pick up a new dispatch. The worktree must be clean and no step
+  may be open; if any of that cannot be confirmed, the cleanup waits.
+- The front door has no job boundary. Its settled exchange is the boundary: after a run settles
+  and the pane is idle with no queued prompt, a large context is compacted quietly.
+- Size only decides whether a boundary is worth acting on. The threshold is tunable; a small
+  session is left alone.
+
+`extensions/context.ts` is the Pi extension that runs in every pane. It reads the live context
+with `ctx.getContextUsage()` and calls `ctx.compact()` from the final `agent_settled` event,
+never from `agent_end`, and only while idle with no pending message. It also writes the last
+reading to `<state dir>/context/<session-id>.usage.json`, which `clowder agent compact` prefers
+when the extension is not there to answer; the session JSONL (last assistant usage, or an
+estimate after compaction) is the fallback. A failed automatic compaction leaves the session
+untouched and says so in one line. The roster and the board show the latest one-line context
+notice for each agent.
+
+`clowder agent compact NAME` does the same cleanup by hand and reports the before and after
+token counts. It refuses while the pane is working, a step is open, or the worktree has
+uncommitted work (the front door may keep the owner's own changes in its checkout). If the
+compaction itself fails, the manual command may fall back to a fresh session, only while that
+boundary still holds; it then tries to restore the pane's model and thinking level and reports
+what actually landed. Pass `--no-reset` to leave the session alone instead.
+`clowder agent whoami --json` is the read-only query the extension calls before it
+acts; it returns the pane's agent, role, threshold and whether the boundary is safe.
+
+Tune it in `clowder.config.toml`:
+
+```toml
+[context]
+enabled = true
+threshold_tokens = 250000   # workers; a boundary below this is left alone
+front_door_threshold_tokens = 250000  # optional; defaults to threshold_tokens
+timeout_seconds = 120        # manual compaction wait
+```
+
+Optional Pi backstop for the long-window model: Pi's own auto-compaction triggers at
+`contextWindow - reserveTokens`. For `opencode-go/deepseek-v4.1-flash` (context window
+1,000,000 tokens) the default reserve of 16,384 waits until about 983,600 tokens. Adding this
+to `~/.pi/agent/settings.json` makes Pi compact at about 250,000 tokens too, leaving 750,000 for
+the summary and the next turn:
+
+```json
+{
+  "compaction": {
+    "modelOverrides": {
+      "opencode-go/deepseek-v4.1-flash": { "reserveTokens": 750000 }
+    }
+  }
+}
+```
+
+This backstop is optional: clowder's boundary cleanup already acts on settled sessions, and the
+Pi setting is only a second net for a session that keeps going without a safe boundary.
+
 ### The board
 
 `clowder board --open` writes one HTML file next to the state file and opens it. Every state
@@ -104,7 +166,7 @@ step is open and waits between redraws, so it does not churn; it never records a
 
 ## Status
 
-**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1274
+**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1295
 tests, no dependencies. `/calm` is not built yet. The design, the decisions and the reasoning are
 in [DESIGN.md](DESIGN.md).
 
@@ -126,6 +188,7 @@ py -3.15 -m clowder board --open    # the page: what is waiting on you
 py -3.15 -m clowder board --watch   # live keeper while a step is open; --stop to stop it
 py -3.15 -m clowder dispatch myrepo-maker myrepo "ship: add the refund page" --job j-0001
 py -3.15 -m clowder report t-0001
+py -3.15 -m clowder agent compact myrepo-maker  # compact one idle agent now
 ```
 
 Copy [clowder.example.toml](clowder.example.toml) to `~/.clowder/clowder.config.toml` first,
