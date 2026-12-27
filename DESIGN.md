@@ -1572,6 +1572,53 @@ and pull request were opened on top of the same commit. The reopen rule now:
   folder. This is the recovery for the lock crash that moved the branch and then failed before
   saving state.
 
+### 48. Context is cleaned at safe boundaries, never mid-task
+
+Seen 2026-12-27: long-lived Pi sessions were resolving 900k+ token contexts on every turn,
+because Pi's own auto-compaction waits for the model window (about 983,600 tokens for
+`opencode-go/deepseek-v4.1-flash`) and the owner should not have to judge when to compact or
+open a new window. The fix is a boundary rule, not a token-limit alarm:
+
+- **A worker acts only at a natural boundary.** A step report or handover is complete, a job is
+  merged, published or passed and handed back, the pane is idle with no open dispatched step, or
+  a new dispatch is about to be sent. The check requires the live agent to be idle/done, no open
+  step in the state, and a clean worktree (`git status --porcelain`). If any check cannot be
+  answered, cleanup waits. An open job alone does not block: after a handover or a published
+  review the branch is clean and the writer or reviewer is done with its step.
+- **The front door is the exception with no job boundary.** Its settled exchange is the
+  boundary. The Pi extension answers `agent_settled` (the final idle signal; `agent_end` is not
+  final because retries, automatic compaction and queued prompts can still run), checks
+  `ctx.isIdle()` and `!ctx.hasPendingMessages()`, then if `ctx.getContextUsage().tokens` is over
+  the tunable threshold calls `ctx.compact()` with no dialog. A failed compaction leaves the
+  session untouched and reports one plain line.
+- **The signal has one preferred source and one fallback.** The extension calls
+  `ctx.getContextUsage()` and writes its reading to
+  `<state dir>/context/<session-id>.usage.json`. The CLI prefers that file when its
+  `session_file` matches; otherwise it reads the session JSONL - the last valid assistant usage
+  after the latest compaction, or for the moment right after a compaction (when Pi returns
+  tokens null) an estimate from the summary and the kept messages, labelled as an estimate.
+- **Size decides whether the boundary is worth acting on, not whether to act mid-task.** The
+  threshold defaults to 250,000 tokens, tunable under `[context]` (workers use
+  `threshold_tokens`; the front door may use `front_door_threshold_tokens`), and `enabled = false`
+  switches cleanup off. A small session is left alone.
+- **A manual command has a recovery path, an automatic boundary does not.**
+  `clowder agent compact NAME` reports before/after token counts from the live reading, refuses
+  unsafe boundaries, and if the compaction itself fails while the boundary still holds, falls
+  back to `/new` and tries to restore the model and thinking level with `/model` and
+  `/thinking`; it reports what landed. `--no-reset` refuses that fallback. The extension never
+  resets a session.
+- **One line to the owner.** `context/notices.jsonl` records each action; `clowder agents` and
+  the board show the latest line per agent when one exists, so the cleanup is visible without
+  adding a rule to his day.
+- **Optional Pi settings backstop.** Pi's own compaction triggers at
+  `contextWindow - reserveTokens`. The model `opencode-go/deepseek-v4.1-flash` has a 1,000,000
+  token window (read from `~/.pi/agent/models-store.json`), so the default reserve of 16,384
+  waits until 983,616. Setting
+  `compaction.modelOverrides["opencode-go/deepseek-v4.1-flash"].reserveTokens = 750000` makes Pi
+  compact at about 250,000, leaving 750,000 for the summary and next turn. This is documented as
+  an optional setting, not written to any file automatically; it is a second net and does not
+  replace the boundary cleanup.
+
 ## Prior art
 
 [Firstmate](https://github.com/kunchenguid/firstmate) is the clearest statement of the

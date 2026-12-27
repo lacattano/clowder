@@ -44,6 +44,8 @@ behaves like the real thing, so a created agent appears on the next list.
     CLOWDER_FAKE_LOG          append the received argv, one JSON line per call
     CLOWDER_FAKE_RESET_FAIL   "1" makes `/new` keys leave the session unchanged
     CLOWDER_FAKE_RESET_PROVIDER / _MODEL / _THINKING  the model a reset lands on
+    CLOWDER_FAKE_COMPACT_FAIL  "1" makes `/compact` keys write a failure sidecar
+                              instead of appending a compaction record
     CLOWDER_FAKE_INPUT        the text left in the agent's input box (default empty)
     CLOWDER_FAKE_INPUT_FAIL   "1" makes `agent read` fail, so the box cannot be read
     CLOWDER_FAKE_BUS          "joined" makes the bus answer peers, send and read; else it is off
@@ -120,6 +122,106 @@ def _write_fresh_session(path: Path, cwd: str) -> None:
         },
     ]
     path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+
+
+def _append_jsonl(path: Path, record: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+
+def _session_records(path: Path) -> list[dict[str, object]]:
+    if not path.is_file():
+        return []
+    records: list[dict[str, object]] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def _context_tokens(records: list[dict[str, object]]) -> int:
+    tokens = 0
+    for record in records:
+        if record.get("type") != "message":
+            continue
+        message = record.get("message")
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        usage = message.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        total = usage.get("totalTokens")
+        if isinstance(total, (int, float)) and total > 0:
+            tokens = int(total)
+        else:
+            parts = sum(
+                int(usage.get(key) or 0)
+                for key in ("input", "output", "cacheRead", "cacheWrite")
+            )
+            if parts > 0:
+                tokens = parts
+    return tokens
+
+
+def _fake_compact(found: dict[str, object]) -> None:
+    session_file = found.get("session_file")
+    if not isinstance(session_file, str) or not session_file:
+        return
+    path = Path(session_file)
+    records = _session_records(path)
+    tokens_before = _context_tokens(records)
+    last_id = None
+    for record in records:
+        if isinstance(record.get("id"), str):
+            last_id = record["id"]
+    record = {
+        "type": "compaction",
+        "id": "fake-compaction",
+        "parentId": last_id,
+        "timestamp": "2026-12-27T00:00:00.000Z",
+        "summary": "compacted summary",
+        "firstKeptEntryId": last_id or "",
+        "tokensBefore": tokens_before,
+    }
+    _append_jsonl(path, record)
+
+
+def _fake_compact_failure(found: dict[str, object]) -> None:
+    session_file = found.get("session_file")
+    context_dir = os.environ.get("CLOWDER_CONTEXT_DIR")
+    if not isinstance(session_file, str) or not session_file or not context_dir:
+        return
+    path = Path(session_file)
+    records = _session_records(path)
+    sid = None
+    for record in records:
+        if record.get("type") == "session" and isinstance(record.get("id"), str):
+            sid = record["id"]
+            break
+    if not sid:
+        sid = path.stem
+    tokens_before = _context_tokens(records)
+    directory = Path(context_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "at": "2026-12-27T00:00:02.000Z",
+        "session_file": session_file,
+        "session_id": sid,
+        "action": "failed",
+        "tokens_before": tokens_before,
+        "tokens_after": None,
+        "error": "simulated compaction failure",
+        "trigger": "manual",
+    }
+    (directory / f"{sid}.compact.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
 def _agents() -> list[dict[str, object]]:
@@ -471,6 +573,82 @@ def main(argv: list[str]) -> int:
             if editor:
                 found["submitted"] = editor
                 found["editor"] = ""
+            _save(state)
+            return _emit(
+                {
+                    "id": "cli:agent:send-keys",
+                    "result": {"agent": {"name": target, "keys": keys}},
+                }
+            )
+        typed: str | None = None
+        if keys and keys[-1] == "enter":
+            chars: list[str] = []
+            valid = True
+            for key in keys[:-1]:
+                if len(key) == 1:
+                    chars.append(key)
+                elif key == "space":
+                    chars.append(" ")
+                else:
+                    valid = False
+                    break
+            if valid:
+                typed = "".join(chars)
+        if typed == "/compact":
+            if os.environ.get("CLOWDER_FAKE_COMPACT_FAIL") == "1":
+                _fake_compact_failure(found)
+            else:
+                _fake_compact(found)
+            _save(state)
+            return _emit(
+                {
+                    "id": "cli:agent:send-keys",
+                    "result": {"agent": {"name": target, "keys": keys}},
+                }
+            )
+        if typed and typed.startswith("/model "):
+            reference = typed[len("/model ") :].strip()
+            provider, _, model = reference.partition("/")
+            session_file = found.get("session_file")
+            if provider and model and isinstance(session_file, str) and session_file:
+                path = Path(session_file)
+                records = _session_records(path)
+                parent = records[-1].get("id") if records else None
+                _append_jsonl(
+                    path,
+                    {
+                        "type": "model_change",
+                        "id": "fake-model-change",
+                        "parentId": parent,
+                        "timestamp": "2026-12-27T00:00:00.000Z",
+                        "provider": provider,
+                        "modelId": model,
+                    },
+                )
+            _save(state)
+            return _emit(
+                {
+                    "id": "cli:agent:send-keys",
+                    "result": {"agent": {"name": target, "keys": keys}},
+                }
+            )
+        if typed and typed.startswith("/thinking "):
+            level = typed[len("/thinking ") :].strip()
+            session_file = found.get("session_file")
+            if level and isinstance(session_file, str) and session_file:
+                path = Path(session_file)
+                records = _session_records(path)
+                parent = records[-1].get("id") if records else None
+                _append_jsonl(
+                    path,
+                    {
+                        "type": "thinking_level_change",
+                        "id": "fake-thinking-change",
+                        "parentId": parent,
+                        "timestamp": "2026-12-27T00:00:01.000Z",
+                        "thinkingLevel": level,
+                    },
+                )
             _save(state)
             return _emit(
                 {

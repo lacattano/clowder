@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import __version__, audit, box, gitcmd, keeper, liveboard, load, roster, toolset
 from . import catchup as catchup_mod
+from . import context as context_mod
 from . import dependencies as dependencies_mod
 from . import handover as handover_doc
 from . import owner as owner_mod
@@ -525,6 +526,47 @@ def build_parser() -> argparse.ArgumentParser:
     a_rename.add_argument("--to", required=True, metavar="NEW", help="the new name to give it")
     a_rename.add_argument("--json", action="store_true")
     a_rename.set_defaults(handler=cmd_agent_rename)
+
+    a_compact = agent_sub.add_parser(
+        "compact",
+        help="compact one idle agent's context, and report before and after",
+        parents=[common],
+    )
+    a_compact.add_argument("name", help="the agent, as the multiplexer knows it")
+    a_compact.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="how long to wait for compaction (default: context.timeout_seconds)",
+    )
+    a_compact.add_argument(
+        "--no-reset",
+        action="store_true",
+        help="do not fall back to a fresh session when compaction fails",
+    )
+    a_compact.add_argument("--json", action="store_true")
+    a_compact.set_defaults(handler=cmd_agent_compact)
+
+    a_whoami = agent_sub.add_parser(
+        "whoami",
+        help="the live agent on this pane and whether its context may compact now",
+        parents=[common],
+    )
+    a_whoami.add_argument(
+        "--pane", help="the pane id (default: HERDR_PANE_ID from the environment)"
+    )
+    a_whoami.add_argument(
+        "--session-file",
+        help="the Pi session file (default: PI_SESSION_FILE from the environment)",
+    )
+    a_whoami.add_argument(
+        "--settled",
+        action="store_true",
+        help="the caller already confirmed this pane is idle with no queued prompt",
+    )
+    a_whoami.add_argument("--json", action="store_true")
+    a_whoami.set_defaults(handler=cmd_agent_whoami)
 
     checkouts = sub.add_parser(
         "checkouts", help="how far behind its remote each checkout is", parents=[common]
@@ -1277,6 +1319,26 @@ def _dispatch(args: argparse.Namespace, config: Config, store: StateStore) -> in
     # not skip it; --dry-run must not move the space.
     if job is not None and not args.dry_run:
         _restore_writer_branch(job, agent_info, args)
+
+    # Before a worker picks up new work is the last natural boundary. A large
+    # session is compacted there; a refusal or a failed compaction leaves the
+    # session untouched and never blocks the dispatch.
+    if not args.dry_run and agent_info is not None:
+        try:
+            compacted = context_mod.maybe_compact_before_dispatch(
+                config, store, mux, args.agent, agent_info
+            )
+        except Exception as exc:  # noqa: BLE001 - cleanup must not block a dispatch
+            print(
+                f"{PROGRAM}: note: context cleanup before dispatch failed: {exc}",
+                file=sys.stderr,
+            )
+        else:
+            if compacted is not None and compacted.ok and not args.json:
+                print(
+                    f"{PROGRAM}: note: {compacted.message}",
+                    file=sys.stderr,
+                )
 
     task = Task(
         # Minted under the state lock just before the send, so two commands that
@@ -5221,6 +5283,7 @@ def cmd_agents(args: argparse.Namespace) -> int:
         panes[entry.key] = toolset.compare(toolset.loaded(entry.session_path), configured[key])
     health = _roster_health(config, store, entries, mux)
     health_by_key = {entry.key: (flags, idle) for entry, flags, idle in health}
+    notices = context_mod.latest_notices(store.path)
     behind = [entry for entry in entries if panes[entry.key].stale]
     unknown = [
         entry
@@ -5254,6 +5317,9 @@ def cmd_agents(args: argparse.Namespace) -> int:
                     "resting_job": resting.id if resting else None,
                     "idle": idle,
                     "flags": flags,
+                    "context": context_mod.notice_text(
+                        notices.get(entry.name or "") if entry.name else None
+                    ),
                     "re_register": roster.re_register_help(entry),
                     "copy": (
                         {
@@ -5301,24 +5367,33 @@ def cmd_agents(args: argparse.Namespace) -> int:
     if not entries:
         print("no agents")
         return 0
-    rows = [["NAME", "PANE", "STATUS", "FLAGS", "COPY", "TOOLS", "FOLDER"]]
+    context_lines: dict[str, str | None] = {}
+    for entry in entries:
+        if entry.name:
+            context_lines[entry.name] = context_mod.notice_text(notices.get(entry.name))
+    has_context = any(context_lines.values())
+    headers = ["NAME", "PANE", "STATUS", "FLAGS", "COPY", "TOOLS", "FOLDER"]
+    if has_context:
+        headers.append("CONTEXT")
+    rows = [headers]
     for entry in entries:
         copy = gitcmd.describe_copy(entry.cwd) if entry.cwd else None
         resting = (
             _resting_space(store, entry.cwd) if copy is not None and copy.detached else None
         )
         flags, _idle = health_by_key[entry.key]
-        rows.append(
-            [
-                entry.label,
-                entry.pane_id or "-",
-                entry.status_label,
-                "; ".join(flags) or "-",
-                _copy_cell(copy, resting),
-                _tools_cell(panes[entry.key]),
-                _clip(entry.cwd or "-", 40),
-            ]
-        )
+        row = [
+            entry.label,
+            entry.pane_id or "-",
+            entry.status_label,
+            "; ".join(flags) or "-",
+            _copy_cell(copy, resting),
+            _tools_cell(panes[entry.key]),
+            _clip(entry.cwd or "-", 40),
+        ]
+        if has_context:
+            row.append(_clip(context_lines.get(entry.name or "") or "-", 60))
+        rows.append(row)
     print(_column(rows))
     if live.pane_error:
         print(f"\npane list: could not be read ({live.pane_error}); agent list only was shown.")
@@ -5616,6 +5691,64 @@ def cmd_agent_reseed(args: argparse.Namespace) -> int:
     print(f"{name} reseeded: the crew identity is in its shell, and Pi resumed")
     print(f"{INDENT}{identity.name} <{identity.email}>")
     return 0
+
+
+def cmd_agent_whoami(args: argparse.Namespace) -> int:
+    """The pane's live identity and the cleanup policy the extension should apply."""
+    config, store = _context(args)
+    mux = _configured_mux(config)
+    report = context_mod.whoami_report(
+        config,
+        store,
+        mux,
+        pane_id=args.pane,
+        session_file=args.session_file,
+        settled=bool(args.settled),
+    )
+    if args.json:
+        _emit_json(report)
+        return 0
+    if not report.get("known"):
+        print("no live agent matches this pane or session")
+        return 0
+    label = "front door" if report.get("front_door") else "worker"
+    state = "may compact now" if report.get("safe") else f"wait: {report.get('reason')}"
+    threshold = report.get("threshold_tokens")
+    print(f"{report.get('agent')} ({label}): {state}; threshold {threshold}")
+    return 0
+
+
+def cmd_agent_compact(args: argparse.Namespace) -> int:
+    """Compact one idle agent's context, or say why it must wait.
+
+    The command refuses while a step is open, while the pane is working, or while
+    its worktree has uncommitted work. A compaction that fails falls back to a
+    fresh session only while the same boundary still holds, and tries to put the
+    pane's model back; --no-reset skips that fallback.
+    """
+    config, store = _context(args)
+    mux = _configured_mux(config)
+    name = args.name.strip()
+    agent = mux.find_agent(name)
+    if agent is None:
+        live = ", ".join(sorted(a.name for a in mux.list_agents())) or "none"
+        raise DispatchError(f"no live agent named {name!r}. Live agents: {live}.")
+    outcome = context_mod.compact_agent(
+        config,
+        store,
+        mux,
+        agent,
+        timeout_s=args.timeout,
+        allow_reset=not args.no_reset,
+        trigger="manual",
+    )
+    if args.json:
+        _emit_json(context_mod.outcome_dict(outcome))
+    else:
+        print(outcome.message)
+    if outcome.ok:
+        return 0
+    raise StateError(outcome.message)
 
 
 def cmd_agent_reset(args: argparse.Namespace) -> int:

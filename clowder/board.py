@@ -566,6 +566,8 @@ class BoardAgent:
     saved: bool | None = None
     main_checkout: bool = False
     detached: bool = False
+    # One plain line about the last context cleanup for this agent, or None.
+    context: str | None = None
 
     @property
     def space_label(self) -> str:
@@ -2582,6 +2584,7 @@ def render_board(
         else _nothing("No change has landed yet.")
     )
 
+    has_context = any(agent.context for agent in data.agents)
     agent_rows = [
         [
             _e(agent.name or "(no agent label)"),
@@ -2590,11 +2593,15 @@ def render_board(
             _e(agent.place_label),
             _e("yes" if agent.saved else "no") if agent.saved is not None else "unknown",
             _e(agent.space_label),
+            *([_e(agent.context or "-")] if has_context else []),
         ]
         for agent in data.agents
     ]
+    agent_headers = ["name", "pane", "state", "space holds", "saved", "folder"]
+    if has_context:
+        agent_headers.append("context")
     agents_html = (
-        _table(["name", "pane", "state", "space holds", "saved", "folder"], agent_rows)
+        _table(agent_headers, agent_rows)
         if agent_rows
         else _nothing(
             "No agents were found in the live roster."

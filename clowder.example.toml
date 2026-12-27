@@ -117,5 +117,18 @@ email = "94532220+lacattano@users.noreply.github.com"
 # heavy_min_hard_gib = 1       # free memory that must be left, whatever commit says
 # heavy_max_load = 1.0         # Unix only: 1-minute load average per CPU
 
+[context]
+# Cleanup runs only when a session is idle at a safe boundary: a step report or
+# handover is complete, a job is merged or published and handed back, a pane is
+# idle with no open task, or a new step is about to be sent. It never compacts
+# mid-task, and a session below the threshold is left alone.
+# enabled = true
+# threshold_tokens = 250000
+# The front door has no job boundary; it acts after each settled exchange. Give
+# it its own threshold, or leave this out to use threshold_tokens.
+# front_door_threshold_tokens = 250000
+# How long `clowder agent compact` waits for a compaction to finish.
+# timeout_seconds = 120
+
 [repos]
 my-app = 'D:\work\my-app'

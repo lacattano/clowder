@@ -19,10 +19,12 @@ the state, so it costs a fingerprint per folder and not a process per step.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from . import audit, gitcmd
 from . import catchup as catchup_mod
+from . import context as context_mod
 from . import handover as handover_doc
 from .board import BoardAgent, BoardData, now_stamp, stamp_of
 from .defects import DefectStore, read_defects
@@ -263,6 +265,14 @@ def build(
     catchup_items = catchup_mod.build(store, defect_entries)
     unseen = catchup_mod.unseen(catchup_items, store.seen())
     activity = handover_doc.last_activity(store)
+    notices = context_mod.latest_notices(store.path)
+    board_agents = agents if agents is not None else agents_from_state(store)
+    board_agents = [
+        replace(agent, context=context_mod.notice_text(notices.get(agent.name or "")))
+        if agent.context is None
+        else agent
+        for agent in board_agents
+    ]
     return BoardData(
         capacity=capacity,
         catchup=catchup_mod.lines(unseen),
@@ -273,7 +283,7 @@ def build(
         jobs=jobs,
         queued=store.all_queued(),
         decisions=store.all_decisions(),
-        agents=agents if agents is not None else agents_from_state(store),
+        agents=board_agents,
         state_path=str(store.path),
         generated_at=now_stamp(),
         # The same draw at whole seconds, so the next draw can compare it with the
