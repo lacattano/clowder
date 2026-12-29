@@ -747,58 +747,102 @@ class SkillTest(unittest.TestCase):
         # 2026-12-29: a settings page passed code review and merged with raw paths,
         # meaningless sentences and dev jargon. Code review is not a screen read: the
         # reviewer loads a separate skill, and reviewing-changes gates every UI-copy
-        # change on it.
+        # change on it. The skill follows writing-for-agents: one trigger branch in
+        # the description, positive targets plus the AppTest guardrail, no restated
+        # trigger list in the body, and a done condition for each section.
         self.assertTrue(UI_COPY.is_file(), "there is no reviewing-ui-copy skill")
         source = UI_COPY.read_text(encoding="utf-8")
         fields = frontmatter(source)
         self.assertEqual(fields.get("name"), UI_COPY.parent.name, "the name is its folder")
         self.assertEqual(fields.get("name"), "reviewing-ui-copy")
-        self.assertIn("Use when", fields.get("description", ""), "say when to reach for it")
-        text = " ".join(source.split())
+        description = fields.get("description", "")
+        self.assertTrue(
+            description.startswith("Screen read."), "front-load the leading trigger word"
+        )
+        self.assertIn("what a user reads or sees", description)
+        self.assertIn("Use when", description, "say when to reach for it")
+        self.assertLessEqual(len(description), 240, "the description stays under two lines")
+        body = source.split("---", 2)[2]
+        for old_trigger in ("user-visible text", "CLI menu copy", "public docs screenshots"):
+            self.assertNotIn(old_trigger, body, "the body repeats the trigger list")
+
+        text = " ".join(body.split())
         for piece in (
             "/skill:crew",
-            "maker never clears their own copy",
             "separate reviewer does the screen read",
-            "Code, tests, AppTest assertions and docs screenshots are **NOT** a UI review",
-            "default desktop width with fresh/temp data",
-            "owner's home folder",
-            "both Free and Pro states where relevant",
-            "every section/expander/tab",
-            "empty/zero/error states",
+            "maker never clears their own copy",
+            "judges only the product a person sees on screen",
+            "Code, tests, AppTest assertions and docs screenshots are NOT a UI review",
+            "default desktop width",
+            "fresh/temp data",
+            "never the owner's home",
+            "Free and Pro",
+            "section/expander/tab",
+            "empty/zero/error",
             "every visible line verbatim",
-            "headings, descriptors, captions, labels, buttons, placeholders, status, errors",
-            "tooltips/help, empty states, and docs/landing copy",
+            "headings",
+            "descriptors",
+            "captions",
+            "labels",
+            "buttons",
+            "placeholders",
+            "status",
+            "errors",
+            "tooltips/help",
+            "empty states",
+            "docs/landing copy",
             "Plain meaning",
+            "filler",
+            "meaningless",
             "Terms.",
-            "Define a term at first use",
-            "Raw paths/env vars appear only",
+            "first use",
+            "state/artefact/run/results-database",
+            "environment-variable/air-gapped/CLI jargon",
+            "Raw paths/env vars",
             "Advanced area",
-            "Group info by user task, not implementation storage",
+            "Group info by user task",
             "No repetition",
+            "no two labels",
+            "subheading/explanation template",
             "What this changes:",
-            "empty/accordion explainers unless needed",
+            "empty/accordion",
             "Truth.",
             "bundled examples",
             "no Pro fields on Free",
             "Readability",
-            "No clipping/overflow",
+            "clipping/overflow",
+            "what this is",
             "Docs screenshots/landing are UI too",
+            "generic data only",
             "Fresh-eyes test",
+            "Read only the rendered screen",
+            "Without reading code or specs",
+            "state what each block means",
+            "what the page is for",
             "I do not know",
             "why is this here",
             "t-XXXX-copy-review.md",
-            "screen-by-screen verbatim excerpts",
+            "screen-by-screen",
+            "verbatim excerpts",
             "screenshot paths",
             "BLOCKER/SHOULD-FIX/NIT",
             "exact plain replacement",
             "states checked",
             "checklist result",
+            "fresh-eyes notes",
             "No verdict pass with a BLOCKER",
             "without quoting the visible copy",
-            "screenshots and every BLOCKER to the owner before any pass",
-            "copy fix needs a fresh pass",
+            "screenshots and every BLOCKER",
+            "before any pass",
+            "fresh pass",
         ):
             self.assertIn(piece, text, f"the UI copy review skill is missing: {piece}")
+        self.assertGreaterEqual(
+            text.count("Done when"), 4, "each section needs a done condition"
+        )
+        self.assertLessEqual(
+            len(source.splitlines()), 60, "the skill grew past its tightened length"
+        )
 
         reviewer = " ".join(REVIEWING.read_text(encoding="utf-8").split())
         self.assertIn(
@@ -817,6 +861,13 @@ class SkillTest(unittest.TestCase):
             self.assertIn(trigger, reviewer, f"the UI copy gate misses: {trigger}")
         crew = " ".join(CREW.read_text(encoding="utf-8").split())
         self.assertIn("/skill:reviewing-ui-copy", crew, "the crew skill does not name the gate")
+        for pointer in (reviewer, crew):
+            self.assertNotIn(
+                "maker never clears", pointer.lower(), "the pointer restates the rule"
+            )
+            self.assertNotIn(
+                "verdict pass with a blocker", pointer.lower(), "the pointer restates the rule"
+            )
 
     def test_the_reviewing_changes_skill_opens_with_a_glossary_and_paces_one_idea(self) -> None:
         # The owner's feedback after the j-0107 walkthrough (t-0523): he wanted more

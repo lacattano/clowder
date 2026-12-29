@@ -17,14 +17,10 @@ records them on his words.
 ## The UI copy review gate
 
 Any change touching user-visible text, layout, UI states, CLI menu copy, public docs screenshots
-or landing/help copy must pass the screen-and-copy review in `/skill:reviewing-ui-copy` before a
-pass. That review is a required gate; it is not the maker's own check, and code tests or
-screenshots alone do not satisfy it.
-
-A blocked copy review stops the pass and returns the change to the maker with the findings. A
-copy fix needs a fresh review and a fresh pass. Record the outcome in the review record: the
-`t-XXXX-copy-review.md` artifact, or "n/a, not a UI copy change". Leave the procedure,
-checklist and artifact format in `/skill:reviewing-ui-copy`.
+or landing/help copy must pass the screen read in `/skill:reviewing-ui-copy`; that skill is the
+required gate before a pass. Record the outcome in the review record: the `t-XXXX-copy-review.md`
+artifact, or "n/a, not a UI copy change". That skill holds the procedure, checklist and artifact
+format.
 
 ## The senior check, before any walkthrough
 

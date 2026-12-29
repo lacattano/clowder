@@ -56,8 +56,8 @@ that bind all of them.
   and it does not push. Its detail is `/skill:maker`.
 - **A verifier** - the reviewer - checks one held change at a time and walks the owner through
   it. "The reviewer" below holds the rules for the seat; its procedure is
-  `/skill:reviewing-changes`. When a change touches what a user reads or sees, the reviewer also
-  loads `/skill:reviewing-ui-copy`.
+  `/skill:reviewing-changes`. For a change to what a user reads or sees, it also loads
+  `/skill:reviewing-ui-copy`.
 - **A researcher** reads another company's own documentation and reports what it says, with the
   page and the date. It changes nothing, so its part ends at the report. Its detail is
   `/skill:researcher`.
@@ -245,10 +245,6 @@ round on 2026-11-26, where one explanation worked on the fifth try:
   version instead of the whole design.
 
 ## The reviewer
-
-When a change touches what the user reads or sees, the reviewer loads
-`/skill:reviewing-ui-copy`. That separate screen read is a required gate before a pass, and the
-maker does not clear their own copy.
 
 One reviewer per repo with active work. It holds that repo's held changes, one at a time, and
 does the check, the finish and the walkthrough - one role, not two. When the check holds it
