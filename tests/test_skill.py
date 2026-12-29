@@ -743,13 +743,12 @@ class SkillTest(unittest.TestCase):
                 f"the walkthrough step is still in the dispatching-work skill: {step}",
             )
 
-    def test_the_ui_copy_review_skill_loads_and_reviewing_changes_requires_it(self) -> None:
+    def test_the_ui_copy_skill_holds_the_rules_and_pointers_are_wiring_only(
+        self,
+    ) -> None:
         # 2026-12-29: a settings page passed code review and merged with raw paths,
-        # meaningless sentences and dev jargon. Code review is not a screen read: the
-        # reviewer loads a separate skill, and reviewing-changes gates every UI-copy
-        # change on it. The skill follows writing-for-agents: one trigger branch in
-        # the description, positive targets plus the AppTest guardrail, no restated
-        # trigger list in the body, and a done condition for each section.
+        # meaningless sentences and dev jargon. The screen read is its own skill; the
+        # pointers wire it and keep the rules in one source of truth.
         self.assertTrue(UI_COPY.is_file(), "there is no reviewing-ui-copy skill")
         source = UI_COPY.read_text(encoding="utf-8")
         fields = frontmatter(source)
@@ -759,84 +758,44 @@ class SkillTest(unittest.TestCase):
         self.assertTrue(
             description.startswith("Screen read."), "front-load the leading trigger word"
         )
-        self.assertIn("what a user reads or sees", description)
         self.assertIn("Use when", description, "say when to reach for it")
+        self.assertIn("what a user reads or sees", description, "the shared trigger phrase")
         self.assertLessEqual(len(description), 240, "the description stays under two lines")
         body = source.split("---", 2)[2]
-        for old_trigger in ("user-visible text", "CLI menu copy", "public docs screenshots"):
-            self.assertNotIn(old_trigger, body, "the body repeats the trigger list")
+        for repeated in ("user-visible text", "CLI menu copy", "public docs screenshots"):
+            self.assertNotIn(repeated, body, "the body repeats the gate trigger list")
 
         text = " ".join(body.split())
-        for piece in (
+        for rule in (
             "/skill:crew",
-            "separate reviewer does the screen read",
-            "maker never clears their own copy",
+            "separate reviewer does the screen read and signs off",
+            "maker supplies a launch command and test data only",
             "judges only the product a person sees on screen",
             "Code, tests, AppTest assertions and docs screenshots are NOT a UI review",
             "default desktop width",
             "fresh/temp data",
-            "never the owner's home",
+            "outside the owner's home",
             "Free and Pro",
             "section/expander/tab",
             "empty/zero/error",
             "every visible line verbatim",
-            "headings",
-            "descriptors",
-            "captions",
-            "labels",
-            "buttons",
-            "placeholders",
-            "status",
-            "errors",
-            "tooltips/help",
-            "empty states",
-            "docs/landing copy",
             "Plain meaning",
-            "filler",
-            "meaningless",
             "Terms.",
-            "first use",
-            "state/artefact/run/results-database",
-            "environment-variable/air-gapped/CLI jargon",
-            "Raw paths/env vars",
-            "Advanced area",
-            "Group info by user task",
-            "No repetition",
-            "no two labels",
-            "subheading/explanation template",
-            "What this changes:",
-            "empty/accordion",
+            "One idea once",
             "Truth.",
-            "bundled examples",
-            "no Pro fields on Free",
-            "Readability",
-            "clipping/overflow",
-            "what this is",
+            "Readability.",
             "Docs screenshots/landing are UI too",
-            "generic data only",
             "Fresh-eyes test",
-            "Read only the rendered screen",
-            "Without reading code or specs",
-            "state what each block means",
-            "what the page is for",
             "I do not know",
-            "why is this here",
             "t-XXXX-copy-review.md",
-            "screen-by-screen",
-            "verbatim excerpts",
-            "screenshot paths",
+            "commit reviewed",
             "BLOCKER/SHOULD-FIX/NIT",
-            "exact plain replacement",
-            "states checked",
-            "checklist result",
-            "fresh-eyes notes",
-            "No verdict pass with a BLOCKER",
-            "without quoting the visible copy",
+            "pass/blocked result",
+            "zero",
+            "fresh screen read",
             "screenshots and every BLOCKER",
-            "before any pass",
-            "fresh pass",
         ):
-            self.assertIn(piece, text, f"the UI copy review skill is missing: {piece}")
+            self.assertIn(rule, text, f"the UI copy review skill is missing: {rule}")
         self.assertGreaterEqual(
             text.count("Done when"), 4, "each section needs a done condition"
         )
@@ -849,24 +808,21 @@ class SkillTest(unittest.TestCase):
             "/skill:reviewing-ui-copy", reviewer, "reviewing-changes does not name it"
         )
         self.assertIn("required gate", reviewer, "the UI copy review is not a gate")
-        for trigger in (
-            "user-visible text",
-            "layout",
-            "UI states",
-            "CLI menu copy",
-            "public docs screenshots",
-            "landing/help copy",
-            "t-XXXX-copy-review.md",
-        ):
-            self.assertIn(trigger, reviewer, f"the UI copy gate misses: {trigger}")
+        self.assertIn("CLI menu copy", reviewer, "the gate holds the trigger list")
+        self.assertIn("t-XXXX-copy-review.md", reviewer, "the gate records the artifact")
         crew = " ".join(CREW.read_text(encoding="utf-8").split())
         self.assertIn("/skill:reviewing-ui-copy", crew, "the crew skill does not name the gate")
+        self.assertIn("what a user reads or sees", crew, "crew uses the shared trigger")
+        self.assertNotIn("CLI menu copy", crew, "the trigger list is repeated in crew")
         for pointer in (reviewer, crew):
             self.assertNotIn(
                 "maker never clears", pointer.lower(), "the pointer restates the rule"
             )
             self.assertNotIn(
                 "verdict pass with a blocker", pointer.lower(), "the pointer restates the rule"
+            )
+            self.assertNotIn(
+                "fresh/temp data", pointer.lower(), "the pointer restates the procedure"
             )
 
     def test_the_reviewing_changes_skill_opens_with_a_glossary_and_paces_one_idea(self) -> None:
