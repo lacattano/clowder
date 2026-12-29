@@ -1239,7 +1239,9 @@ restates no rule.
 
 `skills/reviewing-changes/SKILL.md` holds the walkthrough steps, the reviewer's thirteen-row senior
 check, and the four questions the walkthrough asks the owner. The reviewer reads it; the front
-door keeps only the pointer at it.
+door keeps only the pointer at it. `skills/reviewing-ui-copy/SKILL.md` holds the separate
+screen-and-copy review required before a pass when a change touches user-visible text, layout,
+UI states, CLI menu copy, public docs screenshots, or landing/help copy.
 
 `skills/maker/SKILL.md` is the maker's half of the same split: prove the checkout is the repo
 the brief named, one branch on one job's space, save before the step ends, `job handover`
@@ -1647,6 +1649,38 @@ clowder already records each ensured agent's name with its pane id and folder in
 - **It reports every action.** Text prints `repaired label: <pane> -> <name> (was ...)` and
   `left label: <pane> wanted <name>: <reason>`; `--json` carries the same lists under
   `label_repair`.
+
+### 50. A separate screen-and-copy review gates every UI change
+
+Seen 2026-12-29: a settings page copy change passed code review and merged, and the owner found
+it far below standard - a raw path dump, a meaningless sentence, air-gapped and dev-variable
+jargon, repeated POM copy, a mechanical "What this changes:" label, and a learned-locator count
+of zero that looked wrong. Code review and tests had cleared it because nothing in the process
+made a person read the rendered screen.
+
+- **The gate is a skill.** `skills/reviewing-ui-copy/SKILL.md` is required before a pass for any
+  change touching user-visible text, layout, UI states, CLI menu copy, public docs screenshots,
+  or landing/help copy; `reviewing-changes/SKILL.md` points at it as the required gate, and the
+  crew skill names it as a reviewer rule.
+- **The maker never clears their own copy.** A separate reviewer renders the real UI at default
+  desktop width with fresh/temp data (never the owner's home), sees Free and Pro states where
+  relevant, opens every section/expander/tab, checks empty/zero/error states, saves screenshots,
+  and reads every visible line verbatim. Code, tests, AppTest assertions and docs screenshots
+  are not a UI review.
+- **Six blocking checks and fresh eyes.** Plain meaning, terms at first use (no undefined
+  state/artefact/run/results-database/environment-variable/air-gapped/CLI jargon; raw paths or
+  env vars only when actionable or under Advanced), no repetition (including questioning every
+  "What this changes:" label), truth (counts match real data and bundled examples; no Pro fields
+  on Free), readability (no clipping/overflow, clear order), and docs/landing screenshots as UI
+  (match the product, readable, generic data only). The fresh-eyes test asks the reviewer to read
+  only the screen and explain what the page is for and what each block means; any "I do not
+  know" or "why is this here" is a finding.
+- **The artifact and the owner hand-off.** The reviewer writes
+  `<code>/_reports/t-XXXX-copy-review.md` with screen-by-screen verbatim excerpts, screenshot
+  paths, findings tagged BLOCKER/SHOULD-FIX/NIT with exact plain replacement, states checked and
+  checklist result. A review with an open BLOCKER cannot pass. The reviewer gives the screenshots
+  and every BLOCKER to the owner before any pass, never says the copy looks fine without quoting
+  the visible copy, and a copy fix needs a fresh pass.
 
 ## Prior art
 

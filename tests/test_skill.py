@@ -24,6 +24,7 @@ REVIEWING = REPO / "skills" / "reviewing-changes" / "SKILL.md"
 RESEARCHER = REPO / "skills" / "researcher" / "SKILL.md"
 MAKER = REPO / "skills" / "maker" / "SKILL.md"
 CREW = REPO / "skills" / "crew" / "SKILL.md"
+UI_COPY = REPO / "skills" / "reviewing-ui-copy" / "SKILL.md"
 NAME_RULE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 TEXT_SUFFIXES = {".md", ".py", ".toml", ".json", ".cfg", ".txt"}
@@ -262,7 +263,7 @@ class SkillTest(unittest.TestCase):
         # The generic rules ship as a skill. A shipped skill must never point at a
         # local file: on a fresh install there is no such file, so the pointer
         # points at nothing. This replaces the test that locked that pointer in.
-        for path in (SKILL, REVIEWING, RESEARCHER, MAKER):
+        for path in (SKILL, REVIEWING, RESEARCHER, MAKER, UI_COPY):
             text = " ".join(path.read_text(encoding="utf-8").split())
             self.assertIn(
                 "/skill:crew", text, f"{path.parent.name} does not name the crew skill"
@@ -741,6 +742,81 @@ class SkillTest(unittest.TestCase):
                 front,
                 f"the walkthrough step is still in the dispatching-work skill: {step}",
             )
+
+    def test_the_ui_copy_review_skill_loads_and_reviewing_changes_requires_it(self) -> None:
+        # 2026-12-29: a settings page passed code review and merged with raw paths,
+        # meaningless sentences and dev jargon. Code review is not a screen read: the
+        # reviewer loads a separate skill, and reviewing-changes gates every UI-copy
+        # change on it.
+        self.assertTrue(UI_COPY.is_file(), "there is no reviewing-ui-copy skill")
+        source = UI_COPY.read_text(encoding="utf-8")
+        fields = frontmatter(source)
+        self.assertEqual(fields.get("name"), UI_COPY.parent.name, "the name is its folder")
+        self.assertEqual(fields.get("name"), "reviewing-ui-copy")
+        self.assertIn("Use when", fields.get("description", ""), "say when to reach for it")
+        text = " ".join(source.split())
+        for piece in (
+            "/skill:crew",
+            "maker never clears their own copy",
+            "separate reviewer does the screen read",
+            "Code, tests, AppTest assertions and docs screenshots are **NOT** a UI review",
+            "default desktop width with fresh/temp data",
+            "owner's home folder",
+            "both Free and Pro states where relevant",
+            "every section/expander/tab",
+            "empty/zero/error states",
+            "every visible line verbatim",
+            "headings, descriptors, captions, labels, buttons, placeholders, status, errors",
+            "tooltips/help, empty states, and docs/landing copy",
+            "Plain meaning",
+            "Terms.",
+            "Define a term at first use",
+            "Raw paths/env vars appear only",
+            "Advanced area",
+            "Group info by user task, not implementation storage",
+            "No repetition",
+            "What this changes:",
+            "empty/accordion explainers unless needed",
+            "Truth.",
+            "bundled examples",
+            "no Pro fields on Free",
+            "Readability",
+            "No clipping/overflow",
+            "Docs screenshots/landing are UI too",
+            "Fresh-eyes test",
+            "I do not know",
+            "why is this here",
+            "t-XXXX-copy-review.md",
+            "screen-by-screen verbatim excerpts",
+            "screenshot paths",
+            "BLOCKER/SHOULD-FIX/NIT",
+            "exact plain replacement",
+            "states checked",
+            "checklist result",
+            "No verdict pass with a BLOCKER",
+            "without quoting the visible copy",
+            "screenshots and every BLOCKER to the owner before any pass",
+            "copy fix needs a fresh pass",
+        ):
+            self.assertIn(piece, text, f"the UI copy review skill is missing: {piece}")
+
+        reviewer = " ".join(REVIEWING.read_text(encoding="utf-8").split())
+        self.assertIn(
+            "/skill:reviewing-ui-copy", reviewer, "reviewing-changes does not name it"
+        )
+        self.assertIn("required gate", reviewer, "the UI copy review is not a gate")
+        for trigger in (
+            "user-visible text",
+            "layout",
+            "UI states",
+            "CLI menu copy",
+            "public docs screenshots",
+            "landing/help copy",
+            "t-XXXX-copy-review.md",
+        ):
+            self.assertIn(trigger, reviewer, f"the UI copy gate misses: {trigger}")
+        crew = " ".join(CREW.read_text(encoding="utf-8").split())
+        self.assertIn("/skill:reviewing-ui-copy", crew, "the crew skill does not name the gate")
 
     def test_the_reviewing_changes_skill_opens_with_a_glossary_and_paces_one_idea(self) -> None:
         # The owner's feedback after the j-0107 walkthrough (t-0523): he wanted more

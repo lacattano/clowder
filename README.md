@@ -174,7 +174,7 @@ step is open and waits between redraws, so it does not churn; it never records a
 
 ## Status
 
-**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1303
+**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1304
 tests, no dependencies. `/calm` is not built yet. The design, the decisions and the reasoning are
 in [DESIGN.md](DESIGN.md).
 
@@ -244,6 +244,12 @@ Then `/reload` in any open Pi session. The trait to avoid: `pi install ./clowder
 repo resolves to the Python package, not the repo, and that folder holds no `package.json` and no
 skills. Pi accepts it silently and loads nothing. The repo root is the folder holding
 `package.json` and `skills/`.
+
+The reviewer's skills are in `skills/reviewing-changes/` (the senior check, the finish chain and
+the walkthrough) and `skills/reviewing-ui-copy/` (the required screen-and-copy review for any
+change touching user-visible text, layout, UI states, CLI menu copy, public docs screenshots, or
+landing/help copy). A separate reviewer runs the UI copy review, and the `t-XXXX-copy-review.md`
+artifact carries the screenshots, findings and checklist result.
 
 ## Licence
 
