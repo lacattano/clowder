@@ -681,14 +681,40 @@ def main(argv: list[str]) -> int:
         old = argv[2] if len(argv) > 2 else ""
         new = argv[3] if len(argv) > 3 else ""
         state = _load()
-        agents = state.get("agents") or []
+        agents = state.setdefault("agents", [])
         assert isinstance(agents, list)
-        found = next((a for a in agents if a.get("name") == old), None)
-        if found is None:
+        found = next(
+            (a for a in agents if a.get("name") == old or a.get("pane_id") == old),
+            None,
+        )
+        if found is not None:
+            if any(a is not found and a.get("name") == new for a in agents):
+                return _fail("name_taken", f"agent {new} is already live", 5)
+            found["name"] = new
+            _save(state)
+            return _emit({"id": "cli:agent:rename", "result": {"agent": {"name": new}}})
+        raw_panes = state.get("panes") or {}
+        assert isinstance(raw_panes, dict)
+        info = raw_panes.get(old)
+        if info is None:
             return _fail("no_such_agent", f"agent {old} is not live", 5)
+        if not isinstance(info, dict):
+            info = {"cwd": info}
+        if not info.get("has_agent") and not info.get("agent"):
+            return _fail("no_such_agent", f"no agent is detected in pane {old}", 5)
         if any(a.get("name") == new for a in agents):
             return _fail("name_taken", f"agent {new} is already live", 5)
-        found["name"] = new
+        agents.append(
+            {
+                "name": new,
+                "pane_id": old,
+                "cwd": info.get("cwd") or "",
+                "status": info.get("status") or "idle",
+                "kind": info.get("agent") or "pi",
+                "session_file": info.get("session_file") or "",
+                "workspace_id": info.get("workspace_id") or "",
+            }
+        )
         _save(state)
         return _emit({"id": "cli:agent:rename", "result": {"agent": {"name": new}}})
 

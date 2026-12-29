@@ -157,6 +157,9 @@ class EnsureResult:
     ready_skill: str | None = None
     ready_reason: str | None = None
     ready_ack: str | None = None
+    # A label repair report from the caller, when an automatic pass fixed or
+    # left a pane label. Kept as object here so topology does not import labels.
+    label_repair: object | None = None
 
     @property
     def ok(self) -> bool:

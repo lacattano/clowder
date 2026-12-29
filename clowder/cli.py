@@ -23,7 +23,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from . import __version__, audit, box, gitcmd, keeper, liveboard, load, roster, toolset
+from . import __version__, audit, box, gitcmd, keeper, labels, liveboard, load, roster, toolset
 from . import catchup as catchup_mod
 from . import context as context_mod
 from . import dependencies as dependencies_mod
@@ -471,6 +471,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     roster = sub.add_parser(
         "agents", help="list live agents (the roster is the tool's)", parents=[common]
+    )
+    roster.add_argument(
+        "--repair",
+        action="store_true",
+        help="repair missing or wrong herdr pane labels from the state agent mapping first",
     )
     roster.add_argument("--json", action="store_true")
     roster.set_defaults(handler=cmd_agents)
@@ -3097,6 +3102,7 @@ def cmd_ensure(args: argparse.Namespace) -> int:
     )
 
     if args.json:
+        report = result.label_repair
         _emit_json(
             {
                 **result.as_dict(),
@@ -3104,6 +3110,9 @@ def cmd_ensure(args: argparse.Namespace) -> int:
                 "repo": args.repo,
                 "repo_path": str(repo_path),
                 "role": args.role,
+                "label_repair": (
+                    report.as_dict() if isinstance(report, labels.LabelRepairReport) else None
+                ),
             }
         )
         return 0 if result.ok else NEEDS_HUMAN
@@ -3154,6 +3163,14 @@ def _ensure(
     timeout_s: float = 30.0,
 ):
     """One place where an agent for a repo is found or made."""
+    repair = None
+    if store is not None:
+        try:
+            repair = labels.repair_labels(mux, store)
+        except MuxError:
+            # Repair is best effort here; the normal ensure path below will
+            # report an unreadable roster with its own error.
+            repair = None
     result = ensure_agent(
         mux,
         repo_name,
@@ -3201,6 +3218,10 @@ def _ensure(
                             result.agent.name, handshake.why
                         )
         _record_readiness(store, result, role)
+    if repair is not None and (repair.fixes or repair.left):
+        result.label_repair = repair
+        for line in repair.lines():
+            print(f"{PROGRAM}: {line}", file=sys.stderr)
     return result
 
 
@@ -5268,6 +5289,7 @@ def _roster_health(
 def cmd_agents(args: argparse.Namespace) -> int:
     config, store = _context(args)
     mux = _configured_mux(config)
+    repair = labels.repair_labels(mux, store) if args.repair else None
     live = roster.collect(mux)
     entries = live.entries
     # The config is read once per pane folder: it is what a session started now would
@@ -5360,6 +5382,7 @@ def cmd_agents(args: argparse.Namespace) -> int:
                     for entry in unlabelled
                 ],
                 "roster_pane_error": live.pane_error,
+                "label_repair": repair.as_dict() if repair is not None else None,
             }
         )
         return 0
@@ -5395,6 +5418,13 @@ def cmd_agents(args: argparse.Namespace) -> int:
             row.append(_clip(context_lines.get(entry.name or "") or "-", 60))
         rows.append(row)
     print(_column(rows))
+    if repair is not None:
+        lines = repair.lines()
+        if lines:
+            for line in lines:
+                print(line)
+        else:
+            print("labels: every live agent already matches the state mapping")
     if live.pane_error:
         print(f"\npane list: could not be read ({live.pane_error}); agent list only was shown.")
     if unlabelled:
@@ -7385,7 +7415,9 @@ def cmd_start(args: argparse.Namespace) -> int:
     mux = _configured_mux(config)
     roster_error: str | None = None
     roster_health: list[tuple[roster.RosterEntry, list[str], bool]] = []
+    label_repair: labels.LabelRepairReport | None = None
     try:
+        label_repair = labels.repair_labels(mux, store)
         live = roster.collect(mux)
         roster_error = live.pane_error
         roster_health = _roster_health(config, store, live.entries, mux)
@@ -7451,6 +7483,7 @@ def cmd_start(args: argparse.Namespace) -> int:
                     for entry in unlabelled
                 ],
                 "roster_error": roster_error,
+                "label_repair": (label_repair.as_dict() if label_repair is not None else None),
             }
         )
         return RECORD_UNREADABLE if defect_error is not None else 0
@@ -7521,6 +7554,9 @@ def cmd_start(args: argparse.Namespace) -> int:
         )
     else:
         print(f"{INDENT}idle, nothing in flight: (none)")
+    if label_repair is not None:
+        for line in label_repair.lines():
+            print(f"{INDENT}{line}")
     quiet_note = (
         f"quiet flag threshold: {config.agent_quiet_minutes:g}m"
         if config.agent_quiet_minutes > 0
