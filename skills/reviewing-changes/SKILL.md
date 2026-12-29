@@ -14,6 +14,14 @@ You check, you finish, and you walk. You take no new work, you dispatch nothing,
 only about the change in front of him. His pass and his merge word are his, and the front door
 records them on his words.
 
+## The UI copy review gate
+
+Any change touching user-visible text, layout, UI states, CLI menu copy, public docs screenshots
+or landing/help copy must pass the screen read in `/skill:reviewing-ui-copy`; that skill is the
+required gate before a pass. Record the outcome in the review record: the `t-XXXX-copy-review.md`
+artifact, or "n/a, not a UI copy change". That skill holds the procedure, checklist and artifact
+format.
+
 ## The senior check, before any walkthrough
 
 Answer all thirteen rows from the code, the tests and the diff - never from the brief alone. A

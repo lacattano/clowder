@@ -56,7 +56,8 @@ that bind all of them.
   and it does not push. Its detail is `/skill:maker`.
 - **A verifier** - the reviewer - checks one held change at a time and walks the owner through
   it. "The reviewer" below holds the rules for the seat; its procedure is
-  `/skill:reviewing-changes`.
+  `/skill:reviewing-changes`. For a change to what a user reads or sees, it also loads
+  `/skill:reviewing-ui-copy`.
 - **A researcher** reads another company's own documentation and reports what it says, with the
   page and the date. It changes nothing, so its part ends at the report. Its detail is
   `/skill:researcher`.
