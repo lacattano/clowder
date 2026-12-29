@@ -1619,6 +1619,35 @@ open a new window. The fix is a boundary rule, not a token-limit alarm:
   an optional setting, not written to any file automatically; it is a second net and does not
   replace the boundary cleanup.
 
+### 49. Dropped herdr labels are repaired from the state mapping
+
+Seen 2026-12-27: after a machine shutdown herdr can keep the panes and their agents but lose
+the agent names (for example w1:pH, w1:pK and wB:p1 showing no name / a workspace.tab fallback),
+so lookup by name fails and dispatch by name misses. Herdr does not persist these names;
+clowder already records each ensured agent's name with its pane id and folder in
+`state.json` under `agents`.
+
+- **The repair is a mapping, never a guess.** `clowder agents --repair` reads the live agent
+  and pane lists, then matches state records to panes by pane id first and by a unique matching
+  folder second (case-folded). A state record with the same pane id wins even when the pane's
+  live label differs; a folder only breaks a tie when exactly one state record and one live
+  candidate share it.
+- **Missing or wrong names are renamed back.** A missing label is renamed through the pane id
+  with `herdr agent rename <pane-id> <name>`; a wrong label is renamed the same way. A pane
+  where herdr detects no agent (a shell or detached pane) is left alone and listed as left.
+- **No name is taken from another live pane.** Before each rename the live name set is
+  checked; a wanted name still held by a different live pane is refused, and the pane is left
+  with its current label and a reason. Renames run in passes so a name freed by one rename can
+  be used by the next, and a failed rename is reported, never treated as fixed. After any
+  renames the live list is read once more to confirm the name actually landed.
+- **Where it runs.** The same repair runs automatically before `clowder start` and inside
+  `clowder ensure` (including the internal ensure used by handover and job open), and the
+  explicit command is `clowder agents --repair`. Plain `clowder agents` stays read-only. The
+  repair changes only herdr's labels; it writes no state.
+- **It reports every action.** Text prints `repaired label: <pane> -> <name> (was ...)` and
+  `left label: <pane> wanted <name>: <reason>`; `--json` carries the same lists under
+  `label_repair`.
+
 ## Prior art
 
 [Firstmate](https://github.com/kunchenguid/firstmate) is the clearest statement of the

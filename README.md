@@ -60,6 +60,14 @@ the end. The tool never commits, pushes or merges for you.
 
 Add `.worktrees/` to each repo's `.gitignore`.
 
+Herdr does not keep pane and agent names across a machine restart. The state file keeps each
+agent's name with its pane id and folder, so `clowder agents --repair` puts the names back:
+it reads the live herdr panes, matches state records by pane id first and by a unique matching
+folder second, renames a pane whose label is missing or differs, reports what it fixed, and
+never uses a name another live pane still holds. A pane with no detected agent is left alone.
+`clowder ensure` and `clowder start` run the same repair automatically first; plain
+`clowder agents` stays read-only. The state file is not changed by the repair.
+
 ### Context cleanup
 
 Long-lived Pi sessions resend their whole context on every turn, so a session that grows to
@@ -166,7 +174,7 @@ step is open and waits between redraws, so it does not churn; it never records a
 
 ## Status
 
-**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1295
+**Steps 1 to 4 are built: the CLI, the dispatching-work skill, spaces and jobs, and the board.** 1303
 tests, no dependencies. `/calm` is not built yet. The design, the decisions and the reasoning are
 in [DESIGN.md](DESIGN.md).
 
