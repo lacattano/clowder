@@ -130,6 +130,26 @@ class AgentRenameTest(unittest.TestCase):
             encoding="utf-8",
         )
 
+    def seed_agent_record(self, name: str = "maker", cwd: Path | None = None) -> None:
+        store = StateStore(self.state)
+        store.set_agent_record(
+            name,
+            {
+                "name": name,
+                "pane_id": "w9:p1",
+                "cwd": str(cwd or self.space),
+                "session_file": str(self.root / "sessions" / f"{name}.jsonl"),
+                "role": "maker",
+                "skill": "maker",
+                "ready": True,
+                "ready_mode": "bus",
+                "ready_reason": "ready",
+                "ack": "ack",
+                "at": "2026-12-31T00:00:00+00:00",
+            },
+        )
+        store.save()
+
     # -- driving -----------------------------------------------------------
 
     def cli(self, *args: str, env: dict[str, object] | None = None):
@@ -217,6 +237,156 @@ class AgentRenameTest(unittest.TestCase):
         for path in (store.get("t-0001").worktree, store.get_job("j-0001").worktree):
             self.assertIsNotNone(path)
             self.assertTrue(Path(str(path)).is_dir())
+
+    def test_a_free_folder_rename_moves_the_folder_and_repoints_the_agent_record(self) -> None:
+        self.seed_agent_record()
+        code, out, err = self.rename()
+        self.assertEqual(code, 0, err)
+        self.assertIn("space maker -> tancat-maker-1", out)
+        new_space = self.repo / ".worktrees" / "tancat-maker-1"
+        self.assertTrue(new_space.is_dir())
+        self.assertFalse(self.space.exists())
+        store = StateStore(self.state)
+        self.assertIsNone(store.agent_record("maker"))
+        record = store.agent_record("tancat-maker-1")
+        assert record is not None
+        self.assertEqual(record["name"], "tancat-maker-1")
+        self.assertEqual(record["cwd"], str(new_space))
+        self.assertEqual(record["pane_id"], "w9:p1")
+        self.assertEqual(record["session_file"], str(self.root / "sessions" / "maker.jsonl"))
+
+    # -- the folder-in-use fallback ---------------------------------------
+
+    def test_a_folder_in_use_renames_everything_but_the_folder(self) -> None:
+        self.seed_agent_record()
+        with mock.patch.object(
+            gitcmd,
+            "move_worktree",
+            side_effect=GitError(
+                "git worktree move a b failed in x: fatal: could not move a: Permission denied"
+            ),
+        ):
+            code, out, err = self.rename()
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("tancat-maker-1", out)
+        self.assertIn("space unchanged", out)
+        self.assertIn("Permission denied", out)
+
+        # 1. the multiplexer carries the new name
+        self.assertEqual(self.agent_names(), ["tancat-maker-1"])
+        # 2. the folder stays where it was, so the pane still works
+        self.assertTrue(self.space.is_dir())
+        self.assertFalse((self.repo / ".worktrees" / "tancat-maker-1").exists())
+        # 3. every task, job and queue reference follows the new name, and the
+        #    recorded worktree stays the real folder
+        store = StateStore(self.state)
+        self.assertEqual(store.get("t-0001").agent, "tancat-maker-1")
+        self.assertEqual(store.get_job("j-0001").agent, "tancat-maker-1")
+        self.assertEqual(store.get_queued("q-0001").agent, "tancat-maker-1")
+        self.assertEqual(store.get("t-0001").worktree, str(self.space))
+        self.assertEqual(store.get_job("j-0001").worktree, str(self.space))
+        # 4. the agent record and its ready handshake follow the new name, with
+        #    the real folder still recorded
+        self.assertIsNone(store.agent_record("maker"))
+        record = store.agent_record("tancat-maker-1")
+        assert record is not None
+        self.assertEqual(record["name"], "tancat-maker-1")
+        self.assertEqual(record["pane_id"], "w9:p1")
+        self.assertEqual(record["session_file"], str(self.root / "sessions" / "maker.jsonl"))
+        self.assertEqual(record["cwd"], str(self.space))
+        self.assertIs(record["ready"], True)
+        # 5. the remote-pi config in the unchanged folder carries the new name
+        self.assertEqual(self.remote_pi_name(self.space), "tancat-maker-1")
+        # 6. the shared documents follow the new name
+        roster = (self.workspace / "roster.md").read_text(encoding="utf-8")
+        agents = (self.workspace / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("| tancat-maker-1 | builds |", roster)
+        self.assertIn("- tancat-maker-1 builds code", agents)
+        self.assertIn("| tancat-maker | another |", roster)
+
+    def test_a_plain_permission_error_is_treated_as_a_folder_in_use(self) -> None:
+        self.seed_agent_record()
+        with mock.patch.object(
+            gitcmd, "move_worktree", side_effect=PermissionError(13, "Permission denied")
+        ):
+            code, out, err = self.rename()
+        self.assertEqual(code, 0, err)
+        self.assertIn("space unchanged", out)
+        self.assertTrue(self.space.is_dir())
+        self.assertEqual(self.agent_names(), ["tancat-maker-1"])
+
+    def test_a_later_rename_moves_a_folder_left_by_an_in_use_rename(self) -> None:
+        self.seed_agent_record()
+        with mock.patch.object(
+            gitcmd,
+            "move_worktree",
+            side_effect=GitError("fatal: could not move: Permission denied"),
+        ):
+            code, _, err = self.rename()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.space.is_dir())
+
+        code, out, err = self.cli(
+            "agent", "rename", "tancat-maker-1", "--to", "tancat-maker-2", env=self.mux_env()
+        )
+        self.assertEqual(code, 0, err)
+        final = self.repo / ".worktrees" / "tancat-maker-2"
+        self.assertTrue(final.is_dir())
+        self.assertFalse(self.space.exists())
+        record = StateStore(self.state).agent_record("tancat-maker-2")
+        assert record is not None
+        self.assertEqual(record["cwd"], str(final))
+
+    def test_the_json_reports_the_folder_unchanged_with_its_reason(self) -> None:
+        self.seed_agent_record()
+        with mock.patch.object(
+            gitcmd,
+            "move_worktree",
+            side_effect=GitError("fatal: could not move: Permission denied"),
+        ):
+            code, out, err = self.cli(
+                "agent",
+                "rename",
+                "maker",
+                "--to",
+                "tancat-maker-1",
+                "--json",
+                env=self.mux_env(),
+            )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertFalse(payload["space_moved"])
+        self.assertEqual(payload["space_from"], str(self.space))
+        self.assertEqual(payload["space_to"], str(self.space))
+        self.assertIn("Permission denied", payload["space_unchanged_reason"])
+
+    def test_a_real_folder_move_failure_rolls_everything_back(self) -> None:
+        self.seed_agent_record()
+        with mock.patch.object(
+            gitcmd,
+            "move_worktree",
+            side_effect=GitError("fatal: could not move a: No space left on device"),
+        ):
+            code, _, err = self.rename()
+
+        self.assertEqual(code, 2)
+        self.assertIn("No space left", err)
+        # 1. the multiplexer name is back
+        self.assertEqual(self.agent_names(), ["maker"])
+        # 2. the folder is still the old one and the new one was never made
+        self.assertTrue(self.space.is_dir())
+        self.assertFalse((self.repo / ".worktrees" / "tancat-maker-1").exists())
+        # 3. the config, documents and state still carry the old name
+        self.assertEqual(self.remote_pi_name(self.space), "maker")
+        self.assertIn("| maker | builds |", (self.workspace / "roster.md").read_text())
+        self.assertIn("- maker builds code", (self.workspace / "AGENTS.md").read_text())
+        store = StateStore(self.state)
+        self.assertEqual(store.get("t-0001").agent, "maker")
+        self.assertIsNone(store.agent_record("tancat-maker-1"))
+        record = store.agent_record("maker")
+        assert record is not None
+        self.assertEqual(record["cwd"], str(self.space))
 
     def test_the_remote_pi_parent_and_suffix_are_renamed(self) -> None:
         self.seed_remote_pi("tancat-ai/maker#2")
