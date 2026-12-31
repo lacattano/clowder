@@ -5893,18 +5893,50 @@ def _wait_for_session_change(
         time.sleep(min(1.0, max(0.05, deadline - time.monotonic())))
 
 
+def _folder_in_use_error(exc: BaseException) -> bool:
+    """Did the folder move fail because another process is using the folder?
+
+    On Windows a directory that is a live process's working directory cannot be
+    renamed: git reports `Permission denied` (WinError 32, a sharing violation).
+    A folder still held open on a POSIX box may also answer `Permission denied`.
+    Other move failures - a missing folder, a full disk, a broken worktree - are
+    real failures and must roll the rename back.
+    """
+    if isinstance(exc, PermissionError):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in (13, 32):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "winerror", None) == 32:
+        return True
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in (
+            "permission denied",
+            "access is denied",
+            "being used by another process",
+            "the process cannot access the file",
+            "sharing violation",
+            "winerror 32",
+        )
+    )
+
+
 def _space_rename(
     cwd: Path | None, old: str, new: str, worktree_dir: str
 ) -> tuple[Path, Path] | None:
     """The folder move for a rename, or None when the agent has no linked space.
 
-    Only a linked worktree named after the agent, under the configured worktree
-    directory, is moved. An agent sitting in the main checkout has no folder of
-    its own to move, and moving the checkout is not this command's business.
+    Only a linked worktree under the configured worktree directory is moved. The
+    folder is found from the recorded cwd, not from the agent's name: a rename
+    that left the folder unchanged because it was in use must still be able to
+    move it on a later rename once the folder is free. An agent sitting in the
+    main checkout has no folder of its own to move, and moving the checkout is
+    not this command's business.
     """
     if cwd is None:
         return None
-    if cwd.name != old or cwd.parent.name != worktree_dir:
+    if cwd.parent.name != worktree_dir:
         return None
     if not gitcmd.is_linked_worktree(cwd):
         return None
@@ -5971,6 +6003,12 @@ def cmd_agent_rename(args: argparse.Namespace) -> int:
     pane's remote-pi config, and the two shared documents `roster.md` and
     `AGENTS.md` under the workspace root. They change together, and every change
     already made is undone if a later one fails.
+
+    The one exception is a folder whose move fails because it is in use (a live
+    pane's shell sits in it on Windows). The folder is left where it is and the
+    rest of the rename still happens; the recorded cwd stays the real folder, so
+    every command keeps working. A later rename can move the folder when it is
+    free.
     """
     config, store = _context(args)
     old = args.name.strip()
@@ -6022,12 +6060,14 @@ def cmd_agent_rename(args: argparse.Namespace) -> int:
             f"a branch named {new!r} already exists. Choose another name, so a name "
             "still points at one thing."
         )
-    new_cwd = move[1] if move is not None else cwd
 
     undo: list[Callable[[], object]] = []
     counts = {"tasks": 0, "jobs": 0, "queued": 0, "worktrees": 0}
     touched_config: Path | None = None
     touched_docs: list[Path] = []
+    moved = False
+    folder_unchanged: str | None = None
+    new_cwd = cwd
     try:
         renamed = mux.rename_agent(old, new)
         if not renamed.ok:
@@ -6035,8 +6075,16 @@ def cmd_agent_rename(args: argparse.Namespace) -> int:
         undo.append(lambda: mux.rename_agent(new, old))
 
         if move is not None:
-            gitcmd.move_worktree(move[0], move[1])
-            undo.append(lambda: gitcmd.move_worktree(move[1], move[0]))
+            try:
+                gitcmd.move_worktree(move[0], move[1])
+            except (GitError, OSError) as exc:
+                if not _folder_in_use_error(exc):
+                    raise
+                folder_unchanged = str(exc)
+            else:
+                moved = True
+                new_cwd = move[1]
+                undo.append(lambda: gitcmd.move_worktree(move[1], move[0]))
 
         config_change = _rename_remote_pi(new_cwd, old, new)
         if config_change is not None:
@@ -6061,11 +6109,12 @@ def cmd_agent_rename(args: argparse.Namespace) -> int:
         if not any(item.name == new for item in after):
             raise StateError(f"{new} is not in the live agent list after the rename")
 
+        named = move if moved else None
         counts = store.rename_agent(
             old,
             new,
-            old_path=move[0] if move is not None else None,
-            new_path=move[1] if move is not None else None,
+            old_path=named[0] if named is not None else None,
+            new_path=named[1] if named is not None else None,
         )
         store.save()
     except Exception as exc:
@@ -6089,7 +6138,9 @@ def cmd_agent_rename(args: argparse.Namespace) -> int:
                 "agent": old,
                 "new_name": new,
                 "space_from": str(move[0]) if move is not None else None,
-                "space_to": str(move[1]) if move is not None else None,
+                "space_to": str(new_cwd) if move is not None else None,
+                "space_moved": moved,
+                "space_unchanged_reason": folder_unchanged,
                 "remote_pi_config": str(touched_config) if touched_config else None,
                 "documents": [str(path) for path in touched_docs],
                 **counts,
@@ -6097,7 +6148,12 @@ def cmd_agent_rename(args: argparse.Namespace) -> int:
         )
         return 0
 
-    where = f"; space {move[0].name} -> {move[1].name}" if move is not None else ""
+    if move is None:
+        where = ""
+    elif moved:
+        where = f"; space {move[0].name} -> {move[1].name}"
+    else:
+        where = f"; space unchanged at {move[0]}"
     print(f"{old} renamed to {new}{where}")
     print(
         f"{INDENT}tasks {counts['tasks']}, jobs {counts['jobs']}, "
@@ -6113,6 +6169,8 @@ def cmd_agent_rename(args: argparse.Namespace) -> int:
         print(f"{INDENT}no roster.md or AGENTS.md under the workspace root")
     if move is None:
         print(f"{INDENT}{old} is not in a linked space, so no folder moved")
+    elif folder_unchanged:
+        print(f"{INDENT}folder unchanged because it is in use: {folder_unchanged}")
     return 0
 
 

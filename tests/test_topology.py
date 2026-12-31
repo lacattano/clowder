@@ -395,6 +395,30 @@ class EnsureAgentTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("already exists", result.reason or "")
 
+    def test_a_renamed_agent_is_found_by_its_recorded_cwd(self) -> None:
+        # A rename that kept the old folder leaves the live agent's cwd under the
+        # old name; ensure must still find it by that recorded cwd.
+        old_space = "C:/code/myrepo/.worktrees/maker"
+        mux = StubMux([agent("tancat-maker-1", old_space)])
+        result = ensure_agent(
+            mux, "myrepo", "C:/code/myrepo", role="maker", name="tancat-maker-1"
+        )
+        self.assertTrue(result.ok)
+        self.assertFalse(result.created)
+        assert result.agent is not None
+        self.assertEqual(result.agent.cwd, old_space)
+        self.assertEqual(mux.actions, [])
+
+    def test_a_folder_held_by_another_live_agent_is_not_reused_for_its_old_name(self) -> None:
+        # A rename left tancat-maker-1 in .worktrees/maker. Making a new agent
+        # named maker must not put it in that same folder.
+        old_space = "C:/code/myrepo/.worktrees/maker"
+        mux = StubMux([agent("tancat-maker-1", old_space)])
+        result = ensure_agent(mux, "myrepo", "C:/code/myrepo", role="maker", name="maker")
+        self.assertFalse(result.ok)
+        self.assertIn("already the space of live agent tancat-maker-1", result.reason or "")
+        self.assertEqual(mux.actions, [])
+
     def test_a_bad_explicit_name_is_refused(self) -> None:
         mux = StubMux([])
         with self.assertRaises(UsageError) as caught:

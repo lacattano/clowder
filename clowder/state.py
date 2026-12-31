@@ -1287,13 +1287,21 @@ class StateStore:
 
         `old_path` and `new_path` are the space folder before and after a move. A
         record whose `worktree` is that exact folder is repointed, so a stored
-        path never names a folder that no longer exists.
+        path never names a folder that no longer exists. The agent's own ready
+        record is renamed too; its `cwd` is repointed only when the folder really
+        moved, so a rename that keeps the folder records the real path.
         """
         self.load()
         changed = {"tasks": 0, "jobs": 0, "queued": 0, "worktrees": 0}
         if old in self._agents:
             record = dict(self._agents.pop(old))
             record["name"] = new
+            if (
+                old_path is not None
+                and new_path is not None
+                and _same_path(record.get("cwd"), old_path)
+            ):
+                record["cwd"] = str(new_path)
             self._agents[new] = record
         repoint = old_path is not None and new_path is not None
         for task in self._tasks.values():

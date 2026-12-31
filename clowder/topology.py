@@ -309,6 +309,25 @@ def ensure_agent(
             candidates=candidates,
         )
 
+    # A rename can leave an agent's folder under its old name. The folder is
+    # still that agent's recorded cwd, so making a new agent must never reuse it
+    # just because the new name matches the old folder name.
+    target = worktree_path(repo_path, worktree_dir, wanted)
+    holder = next(
+        (agent for agent in agents if agent.cwd and normalise(agent.cwd) == normalise(target)),
+        None,
+    )
+    if holder is not None:
+        return EnsureResult(
+            agent=None,
+            created=False,
+            reason=(
+                f"the folder {target} is already the space of live agent "
+                f"{holder.name}; choose a name whose folder is free"
+            ),
+            candidates=candidates,
+        )
+
     if candidates and name is None and len(candidates) > 1:
         # Several agents, none of them playing the role that was asked for. Which
         # one should get the work is the human's call, not a guess.
